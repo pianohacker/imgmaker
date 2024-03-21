@@ -1,0 +1,18 @@
+[package]
+name = "imgmaker"
+version = "0.1.0"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+anyhow = "1.0.81"
+axum = "0.7.4"
+cairo-rs = "0.19.2"
+png = "0.17.13"
+reqwest = "0.11.27"
+serde = { version = "1.0.197", features = ["derive"] }
+tokio = { version = "1.36.0", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+k9 = "0.12.0"
