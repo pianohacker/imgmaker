@@ -1,8 +1,22 @@
-use std::ops::Deref;
+use std::{
+    borrow::Borrow,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::OsStr,
+    ops::Deref,
+    rc::Rc,
+    sync::Mutex,
+    time::Instant,
+};
 
 use anyhow::anyhow;
+use cairo::{freetype::Face, FontFace};
+use chrono::{Local, TimeZone, Timelike};
 
-use crate::AHResult;
+use crate::{
+    weather::{OwmOneCallHour, OwmOneCallPrecip},
+    AHResult,
+};
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 enum Constraint {
@@ -16,14 +30,23 @@ struct Region {
     size: f64,
 }
 
-fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHResult<[Region; N]> {
+impl Region {
+    fn end(&self) -> f64 {
+        self.at + self.size
+    }
+}
+
+fn resolve_in<const N: usize>(
+    container: Region,
+    constraints: [Constraint; N],
+) -> AHResult<[Region; N]> {
     use Constraint::*;
 
     let mut result = Vec::new();
 
-    let mut at = 0.;
+    let mut at = container.at;
 
-    let avail_size = total_size
+    let avail_size = container.size
         - constraints
             .iter()
             .filter_map(|c| match c {
@@ -35,8 +58,8 @@ fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHR
     if avail_size < 0. {
         return Err(anyhow!(
             "could not fit all items, used {} of {}",
-            total_size - avail_size,
-            total_size
+            container.size - avail_size,
+            container.size
         ));
     }
 
@@ -60,6 +83,16 @@ fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHR
     }
 
     Ok(result.try_into().unwrap())
+}
+
+fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHResult<[Region; N]> {
+    resolve_in(
+        Region {
+            at: 0.,
+            size: total_size,
+        },
+        constraints,
+    )
 }
 
 fn encode_png(
@@ -99,8 +132,202 @@ fn encode_png(
     Ok(result)
 }
 
-pub async fn render_to_png(width: usize, height: usize, num_colors: usize) -> AHResult<Vec<u8>> {
+struct CairoFace {
+    face: Face,
+    size: f64,
+    height: f64,
+}
+
+thread_local! {
+    static FT_LIB: RefCell<cairo::freetype::Library> = RefCell::new(cairo::freetype::Library::init().unwrap());
+}
+
+impl CairoFace {
+    fn from_bytes(bytes: impl Borrow<[u8]>, size: f64) -> AHResult<Self> {
+        FT_LIB.with_borrow(|ft_lib| {
+            let bytes = Rc::new(bytes.borrow().into());
+            let face = ft_lib.new_memory_face(bytes, 0)?;
+            face.set_char_size((size as isize) * 64, 0, 72, 0)?;
+            let metrics = face.size_metrics().unwrap();
+
+            Ok(Self {
+                face,
+                size,
+                height: (metrics.height as f64) / 64.,
+            })
+        })
+    }
+}
+
+trait CairoHelpers {
+    fn apply_face(&self, face: &CairoFace) -> AHResult<()>;
+    fn show_anchored_text(
+        &self,
+        x: f64,
+        y: f64,
+        anchor: (f64, f64),
+        text: impl AsRef<str>,
+    ) -> AHResult<()>;
+}
+
+impl CairoHelpers for cairo::Context {
+    fn apply_face(&self, face: &CairoFace) -> AHResult<()> {
+        self.set_font_face(&FontFace::create_from_ft(&face.face)?);
+        self.set_font_size(face.size);
+        let mut font_options = cairo::FontOptions::new()?;
+        font_options.set_antialias(cairo::Antialias::Gray);
+        font_options.set_hint_style(cairo::HintStyle::Full);
+        self.set_font_options(&font_options);
+
+        Ok(())
+    }
+
+    fn show_anchored_text(
+        &self,
+        x: f64,
+        y: f64,
+        anchor: (f64, f64),
+        text: impl AsRef<str>,
+    ) -> AHResult<()> {
+        let extents = self.text_extents(text.as_ref())?;
+
+        if text.as_ref() == "01:11" {
+            dbg!(x, y, anchor, text.as_ref());
+            dbg!(
+                x - extents.x_bearing() - anchor.0 * extents.x_advance(),
+                y - extents.y_bearing() - anchor.1 * extents.height(),
+                y - extents.y_bearing() - 0. * extents.height(),
+                y - extents.y_bearing() - 1. * extents.height(),
+            );
+        }
+        self.move_to(
+            x - extents.x_bearing() - anchor.0 * extents.x_advance(),
+            y - extents.y_bearing() - anchor.1 * extents.height(),
+        );
+
+        self.show_text(text.as_ref())?;
+
+        Ok(())
+    }
+}
+
+fn render_graph(
+    context: &cairo::Context,
+    font: &CairoFace,
+    h: Region,
+    v: Region,
+    hourly: &Vec<OwmOneCallHour>,
+) -> AHResult<()> {
+    let [graph_v, labels_v] =
+        resolve_in(v, [Constraint::Grow(1.), Constraint::Fixed(font.height)])?;
+    let mut hourly = hourly.clone();
+    hourly.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
+
+    let min_dt = hourly[0].dt;
+    let max_dt = hourly[hourly.len() - 1].dt;
+    let dt_span = max_dt - min_dt;
+    let dt_to_x = |dt: f64| -> f64 { (dt - min_dt) / dt_span * h.size };
+
+    let min_temp = (hourly
+        .iter()
+        .map(|h| h.temp.min(h.feels_like))
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap()
+        / 10.)
+        .floor()
+        * 10.;
+
+    let max_temp = (hourly
+        .iter()
+        .map(|h| h.temp.max(h.feels_like))
+        .max_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap()
+        / 10.)
+        .floor()
+        * 10.
+        + 10.;
+
+    let temp_to_y =
+        |temp: f64| -> f64 { (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp)) };
+
+    context.set_operator(cairo::Operator::Xor);
+    context.new_path();
+    context.set_line_width(1.5);
+    for hour in &hourly {
+        context.line_to(h.at + dt_to_x(hour.dt), graph_v.at + temp_to_y(hour.temp));
+    }
+    context.stroke()?;
+
+    context.new_path();
+    context.set_line_width(1.0);
+    for hour in &hourly {
+        context.line_to(
+            h.at + dt_to_x(hour.dt),
+            graph_v.at + temp_to_y(hour.feels_like),
+        );
+    }
+    context.stroke()?;
+
+    context.apply_face(font)?;
+    for hour in &hourly {
+        let dt = Local.timestamp_opt(hour.dt as i64, 0).unwrap();
+
+        if dt.hour() % 12 == 0 {
+            context.show_anchored_text(
+                dt_to_x(hour.dt),
+                labels_v.end(),
+                (0.5, 1.0),
+                format!("{:02}", dt.hour()),
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+static COMFORTAA_VARIABLE: &[u8] = include_bytes!("fonts/Comfortaa-VariableFont_wght.ttf");
+static SILKSCREEN: &[u8] = include_bytes!("fonts/Silkscreen-8.bdf");
+
+pub async fn render_to_png(
+    width: usize,
+    height: usize,
+    num_colors: usize,
+    extra: &HashMap<String, String>,
+) -> AHResult<Vec<u8>> {
+    use Constraint::*;
+
+    // let weather = crate::weather::fetch().await?;
+    let weather = crate::weather::mock_data();
+    dbg!(&weather);
+
     let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width as i32, height as i32)?;
+
+    let tiny_font = CairoFace::from_bytes(SILKSCREEN, 8.)?;
+
+    let small_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 12.)?;
+
+    let normal_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 16.)?;
+
+    let large_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 36.)?;
+
+    let device_name = extra.get("device_name");
+    let wifi_dbm: Option<isize> = extra.get("wifi_dbm").and_then(|x| x.parse().ok());
+    let battery_percent: Option<usize> = extra.get("battery_percent").and_then(|x| x.parse().ok());
+
+    let [info_v, _, graph_v, status_v, _] = resolve(
+        height as f64,
+        [
+            Fixed(large_font.height),
+            Fixed(5.),
+            Grow(1.),
+            Fixed(small_font.height),
+            Fixed(5.),
+        ],
+    )?;
+
+    let [_, dt_v, _, precip_v] = resolve_in(info_v, [Fixed(5.), Grow(1.), Fixed(5.), Grow(1.)])?;
+
+    let [_, inner_h, _] = resolve(width as f64, [Fixed(5.), Grow(1.), Fixed(5.)])?;
 
     {
         let context = cairo::Context::new(&surface).unwrap();
@@ -108,10 +335,53 @@ pub async fn render_to_png(width: usize, height: usize, num_colors: usize) -> AH
         context.set_source_rgb(1., 1., 1.);
         context.paint()?;
 
-        context.move_to(20., 30.);
-        context.line_to(90., 90.);
         context.set_source_rgb(0., 0., 0.);
-        context.stroke()?;
+
+        let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+
+        context.apply_face(&large_font)?;
+        context.move_to(inner_h.at, info_v.end());
+        context.show_text(&format!(
+            "{:.0}° (~ {:.0}°)",
+            weather.current.temp, weather.current.feels_like
+        ))?;
+
+        context.apply_face(&normal_font)?;
+        context.show_anchored_text(
+            inner_h.end(),
+            dt_v.at,
+            (1.0, 0.0),
+            &format!("{}", now.format("%H:%M")),
+        )?;
+
+        let precip_label = match weather.hourly[0] {
+            OwmOneCallHour {
+                snow: Some(OwmOneCallPrecip { one_hour: snow_mm }),
+                ..
+            } if snow_mm > 0.5 => format!("Snow: {:.1} cm", snow_mm / 10.),
+            OwmOneCallHour {
+                rain: Some(OwmOneCallPrecip { one_hour: rain_mm }),
+                ..
+            } if rain_mm > 0.5 => format!("Rain: {:.1} cm", rain_mm / 10.),
+            _ => "".to_string(),
+        };
+
+        context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 0.0), &precip_label)?;
+
+        render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
+
+        if let Some(device_name) = device_name {
+            let status_label = format!(
+                "{}{}{}",
+                device_name,
+                battery_percent.map_or("".to_string(), |b| format!(", Battery: {}%", b)),
+                wifi_dbm.map_or("".to_string(), |w| format!(", WiFi: {} dBm", w)),
+            );
+
+            context.apply_face(&small_font)?;
+            context.move_to(inner_h.at, status_v.end());
+            context.show_text(&status_label)?;
+        }
     }
 
     encode_png(width, height, num_colors, surface.take_data().unwrap())
@@ -184,6 +454,35 @@ mod tests {
         assert_err_matches_regex!(
             resolve(50., [Fixed(25.), Grow(1.), Fixed(75.), Grow(2.)]),
             "100.*50"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn multi_fixed_item_resolve_in() -> AHResult<()> {
+        assert_eq!(
+            resolve_in(
+                Region {
+                    at: 25.,
+                    size: 225.
+                },
+                [Fixed(100.), Fixed(25.), Fixed(100.)]
+            )?,
+            [
+                Region {
+                    at: 25.,
+                    size: 100.
+                },
+                Region {
+                    at: 125.,
+                    size: 25.
+                },
+                Region {
+                    at: 150.,
+                    size: 100.
+                }
+            ]
         );
 
         Ok(())

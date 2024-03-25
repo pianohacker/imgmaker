@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},
@@ -10,6 +12,7 @@ use serde::Deserialize;
 pub type AHResult<T> = anyhow::Result<T>;
 
 mod chart;
+mod weather;
 
 #[tokio::main]
 async fn main() {
@@ -26,6 +29,9 @@ struct ChartOptions {
     width: Option<usize>,
     height: Option<usize>,
     num_colors: Option<usize>,
+
+    #[serde(flatten)]
+    extra: HashMap<String, String>,
 }
 
 async fn root(options: Query<ChartOptions>) -> (HeaderMap, Vec<u8>) {
@@ -38,6 +44,7 @@ async fn root(options: Query<ChartOptions>) -> (HeaderMap, Vec<u8>) {
             options.width.unwrap_or(400),
             options.height.unwrap_or(300),
             options.num_colors.unwrap_or(4),
+            &options.extra,
         )
         .await
         .unwrap(),
