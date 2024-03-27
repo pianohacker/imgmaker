@@ -2,7 +2,9 @@ use std::{
     borrow::Borrow,
     cell::{Cell, RefCell},
     collections::HashMap,
+    f64::consts::PI,
     ffi::OsStr,
+    iter,
     ops::Deref,
     rc::Rc,
     sync::Mutex,
@@ -31,6 +33,14 @@ struct Region {
 }
 
 impl Region {
+    fn start(&self) -> f64 {
+        self.at
+    }
+
+    fn middle(&self) -> f64 {
+        self.at + self.size / 2.
+    }
+
     fn end(&self) -> f64 {
         self.at + self.size
     }
@@ -44,7 +54,7 @@ fn resolve_in<const N: usize>(
 
     let mut result = Vec::new();
 
-    let mut at = container.at;
+    let mut at = container.start();
 
     let avail_size = container.size
         - constraints
@@ -95,7 +105,34 @@ fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHR
     )
 }
 
-fn encode_png(
+fn encode_truecolor_png(
+    width: usize,
+    height: usize,
+    xrgb_data: impl Deref<Target = [u8]>,
+) -> AHResult<Vec<u8>> {
+    let mut result = Vec::new();
+
+    let rgb_data: Vec<_> = (*xrgb_data)
+        .chunks_exact(4)
+        .map(|px| [px[2], px[1], px[0]])
+        .flatten()
+        .collect();
+
+    {
+        let mut encoder = png::Encoder::new(&mut result, width as u32, height as u32);
+
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+
+        let mut header = encoder.write_header()?;
+
+        header.write_image_data(rgb_data.as_slice())?;
+    }
+
+    Ok(result)
+}
+
+fn encode_indexed_png(
     width: usize,
     height: usize,
     num_colors: usize,
@@ -105,7 +142,7 @@ fn encode_png(
 
     let indexed_data: Vec<_> = (*xrgb_data)
         .chunks_exact(4)
-        .map(|px| ((px[1] as usize * (num_colors - 1)) / 255) as u8)
+        .map(|px| (((px[0] as f64 * (num_colors - 1) as f64) / 255.).round() as u8))
         .collect();
 
     {
@@ -191,18 +228,9 @@ impl CairoHelpers for cairo::Context {
     ) -> AHResult<()> {
         let extents = self.text_extents(text.as_ref())?;
 
-        if text.as_ref() == "01:11" {
-            dbg!(x, y, anchor, text.as_ref());
-            dbg!(
-                x - extents.x_bearing() - anchor.0 * extents.x_advance(),
-                y - extents.y_bearing() - anchor.1 * extents.height(),
-                y - extents.y_bearing() - 0. * extents.height(),
-                y - extents.y_bearing() - 1. * extents.height(),
-            );
-        }
         self.move_to(
-            x - extents.x_bearing() - anchor.0 * extents.x_advance(),
-            y - extents.y_bearing() - anchor.1 * extents.height(),
+            x - anchor.0 * extents.width(),
+            y - anchor.1 * extents.height() - extents.y_bearing(),
         );
 
         self.show_text(text.as_ref())?;
@@ -218,43 +246,54 @@ fn render_graph(
     v: Region,
     hourly: &Vec<OwmOneCallHour>,
 ) -> AHResult<()> {
-    let [graph_v, labels_v] =
-        resolve_in(v, [Constraint::Grow(1.), Constraint::Fixed(font.height)])?;
+    let [_, graph_h, _] = resolve_in(
+        h,
+        [
+            Constraint::Fixed(5.),
+            Constraint::Grow(1.),
+            Constraint::Fixed(5.),
+        ],
+    )?;
+
+    let [graph_v, _, labels_v] = resolve_in(
+        v,
+        [
+            Constraint::Grow(1.),
+            Constraint::Fixed(5.),
+            Constraint::Fixed(font.height),
+        ],
+    )?;
+
     let mut hourly = hourly.clone();
     hourly.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
 
     let min_dt = hourly[0].dt;
     let max_dt = hourly[hourly.len() - 1].dt;
     let dt_span = max_dt - min_dt;
-    let dt_to_x = |dt: f64| -> f64 { (dt - min_dt) / dt_span * h.size };
+    let dt_to_x = |dt: f64| -> f64 { (dt - min_dt) / dt_span * graph_h.size };
 
-    let min_temp = (hourly
+    let min_temp = hourly
         .iter()
         .map(|h| h.temp.min(h.feels_like))
         .min_by(|a, b| a.partial_cmp(b).unwrap())
-        .unwrap()
-        / 10.)
-        .floor()
-        * 10.;
+        .unwrap();
 
-    let max_temp = (hourly
+    let max_temp = hourly
         .iter()
         .map(|h| h.temp.max(h.feels_like))
         .max_by(|a, b| a.partial_cmp(b).unwrap())
-        .unwrap()
-        / 10.)
-        .floor()
-        * 10.
-        + 10.;
+        .unwrap();
 
     let temp_to_y =
         |temp: f64| -> f64 { (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp)) };
 
-    context.set_operator(cairo::Operator::Xor);
     context.new_path();
     context.set_line_width(1.5);
     for hour in &hourly {
-        context.line_to(h.at + dt_to_x(hour.dt), graph_v.at + temp_to_y(hour.temp));
+        context.line_to(
+            graph_h.start() + dt_to_x(hour.dt),
+            graph_v.start() + temp_to_y(hour.temp),
+        );
     }
     context.stroke()?;
 
@@ -262,30 +301,100 @@ fn render_graph(
     context.set_line_width(1.0);
     for hour in &hourly {
         context.line_to(
-            h.at + dt_to_x(hour.dt),
-            graph_v.at + temp_to_y(hour.feels_like),
+            graph_h.start() + dt_to_x(hour.dt),
+            graph_v.start() + temp_to_y(hour.feels_like),
         );
     }
     context.stroke()?;
 
-    context.apply_face(font)?;
-    for hour in &hourly {
-        let dt = Local.timestamp_opt(hour.dt as i64, 0).unwrap();
+    let boundaries: Vec<_> = hourly
+        .iter()
+        .enumerate()
+        .map(|(i, hour)| (i, Local.timestamp_opt(hour.dt as i64, 0).unwrap(), hour))
+        .filter(|(_, dt, _)| dt.hour() % 12 == 0)
+        .collect();
 
-        if dt.hour() % 12 == 0 {
-            context.show_anchored_text(
-                dt_to_x(hour.dt),
-                labels_v.end(),
-                (0.5, 1.0),
-                format!("{:02}", dt.hour()),
-            )?;
+    context.apply_face(font)?;
+    for (_, dt, hour) in &boundaries {
+        let x = dt_to_x(hour.dt);
+
+        context.set_source_rgb(1., 1., 1.);
+        if dt.hour() == 0 {
+            context.set_line_width(2.);
+        } else {
+            context.set_line_width(1.);
         }
+
+        context.new_path();
+        context.move_to(x + 0.5, graph_v.start());
+        context.line_to(x + 0.5, graph_v.end());
+        context.stroke()?;
+
+        context.set_source_rgb(0., 0., 0.);
+        context.show_anchored_text(
+            x,
+            labels_v.end(),
+            (0.5, 1.0),
+            format!(
+                "{}",
+                dt.format(if dt.hour() == 12 { "%H" } else { "%H %a" })
+            ),
+        )?;
+    }
+
+    let day_boundaries: Vec<_> = iter::once(0)
+        .chain(
+            boundaries
+                .into_iter()
+                .filter_map(|(i, dt, _)| if dt.hour() == 0 { Some(i) } else { None }),
+        )
+        .chain(iter::once(hourly.len()))
+        .collect();
+
+    let draw_minmax_label = |hour: &OwmOneCallHour, y_offset| -> AHResult<()> {
+        let x = graph_h.start() + dt_to_x(hour.dt);
+        let y = graph_v.start() + temp_to_y(hour.feels_like) + y_offset;
+
+        context.set_source_rgba(1., 1., 1., 0.8);
+        context.new_path();
+        context.rectangle(x - 7., y - 10., 14., 11.);
+        context.fill()?;
+
+        context.set_source_rgb(0., 0., 0.);
+        context.show_anchored_text(x, y, (0.5, 1.0), format!("{:.0}", hour.feels_like))?;
+
+        Ok(())
+    };
+
+    for window in day_boundaries.windows(2) {
+        let start = window[0];
+        let end = window[1];
+
+        if (end - start) < 6 {
+            continue;
+        }
+
+        let has_min_feels_like = hourly[start..end]
+            .iter()
+            .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+            .unwrap();
+
+        let has_max_feels_like = hourly[start..end]
+            .iter()
+            .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+            .unwrap();
+
+        draw_minmax_label(has_min_feels_like, -5.)?;
+        draw_minmax_label(has_max_feels_like, 11.)?;
+
+        dbg!(start, end);
     }
 
     Ok(())
 }
 
 static COMFORTAA_VARIABLE: &[u8] = include_bytes!("fonts/Comfortaa-VariableFont_wght.ttf");
+static INTER: &[u8] = include_bytes!("fonts/Inter-VariableFont_slnt,wght.ttf");
 static SILKSCREEN: &[u8] = include_bytes!("fonts/Silkscreen-8.bdf");
 
 pub async fn render_to_png(
@@ -296,15 +405,13 @@ pub async fn render_to_png(
 ) -> AHResult<Vec<u8>> {
     use Constraint::*;
 
-    // let weather = crate::weather::fetch().await?;
-    let weather = crate::weather::mock_data();
+    let weather = crate::weather::fetch().await?;
+    // let weather = crate::weather::mock_data();
     dbg!(&weather);
 
     let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width as i32, height as i32)?;
 
-    let tiny_font = CairoFace::from_bytes(SILKSCREEN, 8.)?;
-
-    let small_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 12.)?;
+    let tiny_font = CairoFace::from_bytes(INTER, 10.)?;
 
     let normal_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 16.)?;
 
@@ -314,23 +421,33 @@ pub async fn render_to_png(
     let wifi_dbm: Option<isize> = extra.get("wifi_dbm").and_then(|x| x.parse().ok());
     let battery_percent: Option<usize> = extra.get("battery_percent").and_then(|x| x.parse().ok());
 
-    let [info_v, _, graph_v, status_v, _] = resolve(
+    let [_, info_v, _, graph_v, _] = resolve(
         height as f64,
         [
+            Fixed(5.),
             Fixed(large_font.height),
             Fixed(5.),
             Grow(1.),
-            Fixed(small_font.height),
             Fixed(5.),
         ],
     )?;
 
-    let [_, dt_v, _, precip_v] = resolve_in(info_v, [Fixed(5.), Grow(1.), Fixed(5.), Grow(1.)])?;
+    let [dt_v, _, precip_v] = resolve_in(info_v, [Grow(1.), Fixed(5.), Grow(1.)])?;
 
     let [_, inner_h, _] = resolve(width as f64, [Fixed(5.), Grow(1.), Fixed(5.)])?;
 
     {
         let context = cairo::Context::new(&surface).unwrap();
+
+        #[allow(unused_variables)]
+        let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
+            context.save().unwrap();
+            context.set_source_rgb(r, g, b);
+            context.new_path();
+            context.arc(x + 0.5, y + 0.5, 0.5, 0., 2. * PI);
+            context.fill().unwrap();
+            context.restore().unwrap();
+        };
 
         context.set_source_rgb(1., 1., 1.);
         context.paint()?;
@@ -340,18 +457,26 @@ pub async fn render_to_png(
         let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
 
         context.apply_face(&large_font)?;
-        context.move_to(inner_h.at, info_v.end());
-        context.show_text(&format!(
-            "{:.0}° (~ {:.0}°)",
-            weather.current.temp, weather.current.feels_like
-        ))?;
+        context.show_anchored_text(
+            inner_h.start(),
+            info_v.middle(),
+            (0., 0.5),
+            &format!(
+                "{:.0}°, ~{:.0}°",
+                weather.current.temp, weather.current.feels_like
+            ),
+        )?;
 
         context.apply_face(&normal_font)?;
         context.show_anchored_text(
             inner_h.end(),
-            dt_v.at,
+            dt_v.start(),
             (1.0, 0.0),
-            &format!("{}", now.format("%H:%M")),
+            &format!(
+                "{}{}",
+                now.format("%H:%M"),
+                battery_percent.map_or("".to_string(), |b| format!(", {}%", b))
+            ),
         )?;
 
         let precip_label = match weather.hourly[0] {
@@ -366,25 +491,16 @@ pub async fn render_to_png(
             _ => "".to_string(),
         };
 
-        context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 0.0), &precip_label)?;
+        context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 1.0), &precip_label)?;
 
         render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
-
-        if let Some(device_name) = device_name {
-            let status_label = format!(
-                "{}{}{}",
-                device_name,
-                battery_percent.map_or("".to_string(), |b| format!(", Battery: {}%", b)),
-                wifi_dbm.map_or("".to_string(), |w| format!(", WiFi: {} dBm", w)),
-            );
-
-            context.apply_face(&small_font)?;
-            context.move_to(inner_h.at, status_v.end());
-            context.show_text(&status_label)?;
-        }
     }
 
-    encode_png(width, height, num_colors, surface.take_data().unwrap())
+    if extra.contains_key("truecolor") {
+        encode_truecolor_png(width, height, surface.take_data().unwrap())
+    } else {
+        encode_indexed_png(width, height, num_colors, surface.take_data().unwrap())
+    }
 }
 
 #[cfg(test)]
