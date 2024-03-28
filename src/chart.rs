@@ -149,6 +149,7 @@ fn encode_indexed_png(
         let mut encoder = png::Encoder::new(&mut result, width as u32, height as u32);
 
         encoder.set_color(png::ColorType::Indexed);
+        encoder.set_filter(png::FilterType::NoFilter);
         encoder.set_palette(
             (0..num_colors)
                 .map(|i| {
