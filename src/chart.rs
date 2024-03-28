@@ -140,9 +140,25 @@ fn encode_indexed_png(
 ) -> AHResult<Vec<u8>> {
     let mut result = Vec::new();
 
+    let palette_levels: Vec<_> = (0..num_colors)
+        .map(|i| ((i as f64 / (num_colors - 1) as f64).powi(2) * 255.).round() as u8)
+        .collect();
+    // let palette_levels: [u8; 4] = [0, 3, 48, 255];
+
+    dbg!(&palette_levels);
+
     let indexed_data: Vec<_> = (*xrgb_data)
         .chunks_exact(4)
-        .map(|px| (((px[0] as f64 * (num_colors - 1) as f64) / 255.).round() as u8))
+        .map(|px| {
+            let x = px[0];
+
+            palette_levels
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, l)| l.abs_diff(x))
+                .unwrap()
+                .0 as u8
+        })
         .collect();
 
     {
@@ -151,12 +167,9 @@ fn encode_indexed_png(
         encoder.set_color(png::ColorType::Indexed);
         encoder.set_filter(png::FilterType::NoFilter);
         encoder.set_palette(
-            (0..num_colors)
-                .map(|i| {
-                    let value = ((255 * i) / (num_colors - 1)) as u8;
-
-                    [value, value, value]
-                })
+            palette_levels
+                .iter()
+                .map(|x| [*x, *x, *x])
                 .flatten()
                 .collect::<Vec<u8>>(),
         );
