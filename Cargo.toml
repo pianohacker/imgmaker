@@ -8,6 +8,8 @@ edition = "2021"
 [dependencies]
 anyhow = "1.0.81"
 axum = "0.7.4"
+freetype-rs = "0.35.0"
+freetype-sys = "0.20.0"
 cairo-rs = { version = "0.19.2", features = ["freetype"] }
 chrono = "0.4.35"
 png = "0.17.13"
@@ -16,6 +18,7 @@ serde = { version = "1.0.197", features = ["derive"] }
 serde_json = "1.0.114"
 thread_local = "1.1.8"
 tokio = { version = "1.36.0", features = ["rt-multi-thread"] }
+encoding_rs = "0.8.33"
 
 [dev-dependencies]
 k9 = "0.12.0"

@@ -3,8 +3,9 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     f64::consts::PI,
-    ffi::OsStr,
+    ffi::{CStr, CString, OsStr},
     iter,
+    mem::MaybeUninit,
     ops::Deref,
     rc::Rc,
     sync::Mutex,
@@ -14,6 +15,7 @@ use std::{
 use anyhow::anyhow;
 use cairo::{freetype::Face, FontFace};
 use chrono::{Local, TimeZone, Timelike};
+use encoding_rs::UTF_16BE;
 
 use crate::{
     weather::{OwmOneCallHour, OwmOneCallPrecip},
@@ -136,16 +138,16 @@ fn encode_indexed_png(
     width: usize,
     height: usize,
     num_colors: usize,
+    indexed_gamma: Option<f64>,
     xrgb_data: impl Deref<Target = [u8]>,
 ) -> AHResult<Vec<u8>> {
     let mut result = Vec::new();
 
+    let indexed_gamma = indexed_gamma.unwrap_or(1.);
     let palette_levels: Vec<_> = (0..num_colors)
-        .map(|i| ((i as f64 / (num_colors - 1) as f64).powi(2) * 255.).round() as u8)
+        .map(|i| ((i as f64 / (num_colors - 1) as f64).powf(indexed_gamma) * 255.).round() as u8)
         .collect();
     // let palette_levels: [u8; 4] = [0, 3, 48, 255];
-
-    dbg!(&palette_levels);
 
     let indexed_data: Vec<_> = (*xrgb_data)
         .chunks_exact(4)
@@ -183,22 +185,170 @@ fn encode_indexed_png(
     Ok(result)
 }
 
+thread_local! {
+    static FT_LIB: RefCell<cairo::freetype::Library> = RefCell::new(cairo::freetype::Library::init().unwrap());
+}
+
+#[derive(Debug, Clone)]
+struct FtVarAxis {
+    name: String,
+
+    minimum: u32,
+    def: u32,
+    maximum: u32,
+
+    tag: u64,
+    strid: String,
+}
+
+#[derive(Debug, Clone)]
+struct FtNamedStyle {
+    coords: Vec<u32>,
+    strid: String,
+    psid: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FtMmVar {
+    axes: Vec<FtVarAxis>,
+    named_styles: Vec<FtNamedStyle>,
+}
+
+macro_rules! ft_checked {
+    ($x:expr, $out:expr) => {{
+        let err = $x;
+
+        if err == freetype_sys::FT_Err_Ok {
+            freetype::FtResult::Ok($out)
+        } else {
+            freetype::FtResult::Err(err.into())
+        }
+    }};
+
+    ($x:expr) => {
+        ft_checked!($x, ())
+    };
+}
+
+fn ft_get_sfnt_name(face: &mut freetype::Face, name_id: u16) -> freetype::FtResult<String> {
+    let num_sfnt_names = unsafe { freetype_sys::FT_Get_Sfnt_Name_Count(face.raw_mut()) };
+
+    let sfnt_name = (0..num_sfnt_names)
+        .find_map(|i| {
+            let result = unsafe {
+                let mut sfnt_name: freetype_sys::FT_SfntName = MaybeUninit::zeroed().assume_init();
+
+                ft_checked!(
+                    freetype_sys::FT_Get_Sfnt_Name(face.raw_mut(), i, &mut sfnt_name),
+                    sfnt_name
+                )
+            };
+
+            match result {
+                Ok(s) if s.name_id == name_id => Some(Ok(s)),
+                Ok(_) => None,
+                Err(x) => Some(Err(x)),
+            }
+        })
+        .unwrap_or(freetype::FtResult::Err(
+            freetype::error::Error::InvalidArgument,
+        ))?;
+
+    Ok(UTF_16BE
+        .decode_without_bom_handling(unsafe {
+            std::slice::from_raw_parts(sfnt_name.string, sfnt_name.string_len as usize)
+        })
+        .0
+        .to_string())
+}
+
+fn ft_get_mm_var(face: &mut freetype::Face) -> freetype::FtResult<FtMmVar> {
+    let mm_var = unsafe {
+        let mut mm_var: *mut freetype_sys::FT_MM_Var =
+            MaybeUninit::<*mut freetype_sys::FT_MM_Var>::zeroed().assume_init();
+
+        ft_checked!(
+            freetype_sys::FT_Get_MM_Var(face.raw_mut(), &mut mm_var),
+            *mm_var
+        )
+    }?;
+
+    let axes = unsafe {
+        std::slice::from_raw_parts(mm_var.axis, mm_var.num_axis as usize)
+            .iter()
+            .map(|a| {
+                Ok(FtVarAxis {
+                    name: CStr::from_ptr(a.name).to_str().unwrap().to_string(),
+
+                    minimum: a.minimum as u32,
+                    def: a.def as u32,
+                    maximum: a.maximum as u32,
+
+                    tag: a.tag,
+                    strid: ft_get_sfnt_name(face, a.strid as u16)?,
+                })
+            })
+    }
+    .collect::<freetype::FtResult<Vec<_>>>()?;
+
+    let named_styles = unsafe {
+        std::slice::from_raw_parts(mm_var.namedstyle, mm_var.num_namedstyles as usize)
+            .iter()
+            .map(|n| {
+                Ok(FtNamedStyle {
+                    coords: std::slice::from_raw_parts(n.coords, mm_var.num_axis as usize)
+                        .iter()
+                        .map(|i| *i as u32)
+                        .collect(),
+
+                    strid: ft_get_sfnt_name(face, n.strid as u16)?,
+                    psid: if n.psid == 0xFFFF {
+                        None
+                    } else {
+                        Some(ft_get_sfnt_name(face, n.psid as u16)?)
+                    },
+                })
+            })
+    }
+    .collect::<freetype::FtResult<Vec<_>>>()?;
+
+    Ok(FtMmVar { axes, named_styles })
+}
+
+fn ft_set_named_instance(face: &mut freetype::Face, named_style: String) -> freetype::FtResult<()> {
+    let FtMmVar { named_styles, .. } = ft_get_mm_var(face)?;
+
+    let instance_index = match named_styles
+        .iter()
+        .enumerate()
+        .find(|(_, n)| n.strid == named_style)
+    {
+        Some((i, _)) => i,
+        None => return freetype::FtResult::Err(freetype::error::Error::InvalidPath),
+    };
+
+    unsafe {
+        ft_checked!(freetype_sys::FT_Set_Named_Instance(
+            face.raw_mut(),
+            instance_index as u32 + 1
+        ))
+    }
+}
+
 struct CairoFace {
     face: Face,
     size: f64,
     height: f64,
 }
 
-thread_local! {
-    static FT_LIB: RefCell<cairo::freetype::Library> = RefCell::new(cairo::freetype::Library::init().unwrap());
-}
-
 impl CairoFace {
-    fn from_bytes(bytes: impl Borrow<[u8]>, size: f64) -> AHResult<Self> {
+    fn from_bytes(bytes: impl Borrow<[u8]>, size: f64, named_style: String) -> AHResult<Self> {
         FT_LIB.with_borrow(|ft_lib| {
             let bytes = Rc::new(bytes.borrow().into());
-            let face = ft_lib.new_memory_face(bytes, 0)?;
+            let mut face = ft_lib.new_memory_face(bytes, 0)?;
             face.set_char_size((size as isize) * 64, 0, 72, 0)?;
+            ft_set_named_instance(&mut face, named_style)?;
+
             let metrics = face.size_metrics().unwrap();
 
             Ok(Self {
@@ -400,8 +550,6 @@ fn render_graph(
 
         draw_minmax_label(has_min_feels_like, -5.)?;
         draw_minmax_label(has_max_feels_like, 11.)?;
-
-        dbg!(start, end);
     }
 
     Ok(())
@@ -421,15 +569,14 @@ pub async fn render_to_png(
 
     let weather = crate::weather::fetch().await?;
     // let weather = crate::weather::mock_data();
-    dbg!(&weather);
 
     let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width as i32, height as i32)?;
 
-    let tiny_font = CairoFace::from_bytes(INTER, 10.)?;
+    let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
 
-    let normal_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 16.)?;
+    let normal_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 16., "SemiBold".to_string())?;
 
-    let large_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 36.)?;
+    let large_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 36., "Regular".to_string())?;
 
     let device_name = extra.get("device_name");
     let wifi_dbm: Option<isize> = extra.get("wifi_dbm").and_then(|x| x.parse().ok());
@@ -513,7 +660,15 @@ pub async fn render_to_png(
     if extra.contains_key("truecolor") {
         encode_truecolor_png(width, height, surface.take_data().unwrap())
     } else {
-        encode_indexed_png(width, height, num_colors, surface.take_data().unwrap())
+        encode_indexed_png(
+            width,
+            height,
+            num_colors,
+            extra
+                .get("indexed_gamma")
+                .and_then(|g| g.parse::<f64>().ok()),
+            surface.take_data().unwrap(),
+        )
     }
 }
 
