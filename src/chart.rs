@@ -403,6 +403,10 @@ impl CairoHelpers for cairo::Context {
     }
 }
 
+fn px_center(coord: f64) -> f64 {
+    (coord + 0.5).round() - 0.5
+}
+
 fn render_graph(
     context: &cairo::Context,
     font: &CairoFace,
@@ -434,7 +438,7 @@ fn render_graph(
     let min_dt = hourly[0].dt;
     let max_dt = hourly[hourly.len() - 1].dt;
     let dt_span = max_dt - min_dt;
-    let dt_to_x = |dt: f64| -> f64 { (dt - min_dt) / dt_span * graph_h.size };
+    let dt_to_x = |dt: f64| -> f64 { graph_h.start() + (dt - min_dt) / dt_span * graph_h.size };
 
     let min_temp = hourly
         .iter()
@@ -448,28 +452,9 @@ fn render_graph(
         .max_by(|a, b| a.partial_cmp(b).unwrap())
         .unwrap();
 
-    let temp_to_y =
-        |temp: f64| -> f64 { (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp)) };
-
-    context.new_path();
-    context.set_line_width(1.5);
-    for hour in &hourly {
-        context.line_to(
-            graph_h.start() + dt_to_x(hour.dt),
-            graph_v.start() + temp_to_y(hour.temp),
-        );
-    }
-    context.stroke()?;
-
-    context.new_path();
-    context.set_line_width(1.0);
-    for hour in &hourly {
-        context.line_to(
-            graph_h.start() + dt_to_x(hour.dt),
-            graph_v.start() + temp_to_y(hour.feels_like),
-        );
-    }
-    context.stroke()?;
+    let temp_to_y = |temp: f64| -> f64 {
+        graph_v.start() + (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp))
+    };
 
     let boundaries: Vec<_> = hourly
         .iter()
@@ -478,25 +463,45 @@ fn render_graph(
         .filter(|(_, dt, _)| dt.hour() % 12 == 0)
         .collect();
 
-    context.apply_face(font)?;
-    for (_, dt, hour) in &boundaries {
+    for (_, _, hour) in &boundaries {
         let x = dt_to_x(hour.dt);
 
-        context.set_source_rgb(1., 1., 1.);
-        if dt.hour() == 0 {
-            context.set_line_width(2.);
-        } else {
-            context.set_line_width(1.);
-        }
+        context.set_source_rgb(2. / 3., 2. / 3., 2. / 3.);
+        context.set_line_width(1.);
 
         context.new_path();
-        context.move_to(x + 0.5, graph_v.start());
-        context.line_to(x + 0.5, graph_v.end());
+        context.move_to(
+            px_center(x),
+            (temp_to_y(hour.temp).min(temp_to_y(hour.feels_like)) - 5.).max(graph_v.start()),
+        );
+        context.line_to(
+            px_center(x),
+            (temp_to_y(hour.temp).max(temp_to_y(hour.feels_like)) + 5.).min(graph_v.end()),
+        );
         context.stroke()?;
+    }
 
+    context.set_source_rgb(0., 0., 0.);
+
+    context.new_path();
+    context.set_line_width(1.5);
+    for hour in &hourly {
+        context.line_to(dt_to_x(hour.dt), temp_to_y(hour.temp));
+    }
+    context.stroke()?;
+
+    context.new_path();
+    context.set_line_width(1.0);
+    for hour in &hourly {
+        context.line_to(dt_to_x(hour.dt), temp_to_y(hour.feels_like));
+    }
+    context.stroke()?;
+
+    context.apply_face(font)?;
+    for (_, dt, hour) in &boundaries {
         context.set_source_rgb(0., 0., 0.);
         context.show_anchored_text(
-            x,
+            dt_to_x(hour.dt),
             labels_v.end(),
             (0.5, 1.0),
             format!(
@@ -516,8 +521,8 @@ fn render_graph(
         .collect();
 
     let draw_minmax_label = |hour: &OwmOneCallHour, y_offset| -> AHResult<()> {
-        let x = graph_h.start() + dt_to_x(hour.dt);
-        let y = graph_v.start() + temp_to_y(hour.feels_like) + y_offset;
+        let x = dt_to_x(hour.dt);
+        let y = temp_to_y(hour.feels_like) + y_offset;
 
         context.set_source_rgba(1., 1., 1., 0.8);
         context.new_path();
