@@ -1,11 +1,6 @@
 use std::collections::HashMap;
 
-use axum::{
-    extract::Query,
-    http::{HeaderMap, StatusCode},
-    routing::get,
-    Json, Router,
-};
+use axum::{extract::Query, http::HeaderMap, routing::get, Router};
 
 use serde::Deserialize;
 

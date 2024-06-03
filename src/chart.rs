@@ -1,26 +1,26 @@
 use std::{
-    borrow::Borrow,
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    f64::consts::PI,
-    ffi::{CStr, CString, OsStr},
-    iter,
-    mem::MaybeUninit,
-    ops::Deref,
-    rc::Rc,
-    sync::Mutex,
-    time::Instant,
+    borrow::Borrow, cell::RefCell, collections::HashMap, f64::consts::PI, ffi::CStr, iter,
+    mem::MaybeUninit, ops::Deref, rc::Rc,
 };
 
 use anyhow::anyhow;
 use cairo::{freetype::Face, FontFace};
 use chrono::{Local, TimeZone, Timelike};
 use encoding_rs::UTF_16BE;
+use serde::Deserialize;
 
 use crate::{
     weather::{OwmOneCallHour, OwmOneCallPrecip},
     AHResult,
 };
+
+#[derive(Copy, Clone, Debug, Default, Deserialize)]
+pub enum Layout {
+    #[default]
+    Small,
+    LargeGlance,
+    LargeDetail,
+}
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 enum Constraint {
@@ -562,7 +562,6 @@ fn render_graph(
 
 static COMFORTAA_VARIABLE: &[u8] = include_bytes!("fonts/Comfortaa-VariableFont_wght.ttf");
 static INTER: &[u8] = include_bytes!("fonts/Inter-VariableFont_slnt,wght.ttf");
-static SILKSCREEN: &[u8] = include_bytes!("fonts/Silkscreen-8.bdf");
 
 pub async fn render_to_png(
     width: usize,
