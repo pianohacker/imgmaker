@@ -2,11 +2,13 @@ use std::collections::HashMap;
 
 use axum::{extract::Query, http::HeaderMap, routing::get, Router};
 
+use chart::Layout;
 use serde::Deserialize;
 
 pub type AHResult<T> = anyhow::Result<T>;
 
 mod chart;
+mod ft_var;
 mod weather;
 
 #[tokio::main]
@@ -21,6 +23,7 @@ async fn main() {
 
 #[derive(Deserialize)]
 struct ChartOptions {
+    layout: Option<Layout>,
     width: Option<usize>,
     height: Option<usize>,
     num_colors: Option<usize>,
@@ -36,6 +39,7 @@ async fn root(options: Query<ChartOptions>) -> (HeaderMap, Vec<u8>) {
     (
         headers,
         chart::render_to_png(
+            options.layout.unwrap_or_default(),
             options.width.unwrap_or(400),
             options.height.unwrap_or(300),
             options.num_colors.unwrap_or(4),

@@ -1,20 +1,19 @@
-use std::{
-    borrow::Borrow, cell::RefCell, collections::HashMap, f64::consts::PI, ffi::CStr, iter,
-    mem::MaybeUninit, ops::Deref, rc::Rc,
-};
-
 use anyhow::anyhow;
 use cairo::{freetype::Face, FontFace};
-use chrono::{Local, TimeZone, Timelike};
-use encoding_rs::UTF_16BE;
+use cairo::{Context, Surface, TextExtents};
+use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
 use serde::Deserialize;
+use std::cell::RefCell;
+use std::{borrow::Borrow, collections::HashMap, f64::consts::PI, iter, ops::Deref, rc::Rc};
 
+use crate::ft_var::ft_set_named_instance;
 use crate::{
-    weather::{OwmOneCallHour, OwmOneCallPrecip},
+    weather::{OwmOneCall, OwmOneCallHour, OwmOneCallPrecip},
     AHResult,
 };
 
 #[derive(Copy, Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Layout {
     #[default]
     Small,
@@ -189,156 +188,11 @@ thread_local! {
     static FT_LIB: RefCell<cairo::freetype::Library> = RefCell::new(cairo::freetype::Library::init().unwrap());
 }
 
-#[derive(Debug, Clone)]
-struct FtVarAxis {
-    name: String,
-
-    minimum: u32,
-    def: u32,
-    maximum: u32,
-
-    tag: u64,
-    strid: String,
-}
-
-#[derive(Debug, Clone)]
-struct FtNamedStyle {
-    coords: Vec<u32>,
-    strid: String,
-    psid: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct FtMmVar {
-    axes: Vec<FtVarAxis>,
-    named_styles: Vec<FtNamedStyle>,
-}
-
-macro_rules! ft_checked {
-    ($x:expr, $out:expr) => {{
-        let err = $x;
-
-        if err == freetype_sys::FT_Err_Ok {
-            freetype::FtResult::Ok($out)
-        } else {
-            freetype::FtResult::Err(err.into())
-        }
-    }};
-
-    ($x:expr) => {
-        ft_checked!($x, ())
-    };
-}
-
-fn ft_get_sfnt_name(face: &mut freetype::Face, name_id: u16) -> freetype::FtResult<String> {
-    let num_sfnt_names = unsafe { freetype_sys::FT_Get_Sfnt_Name_Count(face.raw_mut()) };
-
-    let sfnt_name = (0..num_sfnt_names)
-        .find_map(|i| {
-            let result = unsafe {
-                let mut sfnt_name: freetype_sys::FT_SfntName = MaybeUninit::zeroed().assume_init();
-
-                ft_checked!(
-                    freetype_sys::FT_Get_Sfnt_Name(face.raw_mut(), i, &mut sfnt_name),
-                    sfnt_name
-                )
-            };
-
-            match result {
-                Ok(s) if s.name_id == name_id => Some(Ok(s)),
-                Ok(_) => None,
-                Err(x) => Some(Err(x)),
-            }
-        })
-        .unwrap_or(freetype::FtResult::Err(
-            freetype::error::Error::InvalidArgument,
-        ))?;
-
-    Ok(UTF_16BE
-        .decode_without_bom_handling(unsafe {
-            std::slice::from_raw_parts(sfnt_name.string, sfnt_name.string_len as usize)
-        })
-        .0
-        .to_string())
-}
-
-fn ft_get_mm_var(face: &mut freetype::Face) -> freetype::FtResult<FtMmVar> {
-    let mm_var = unsafe {
-        let mut mm_var: *mut freetype_sys::FT_MM_Var =
-            MaybeUninit::<*mut freetype_sys::FT_MM_Var>::zeroed().assume_init();
-
-        ft_checked!(
-            freetype_sys::FT_Get_MM_Var(face.raw_mut(), &mut mm_var),
-            *mm_var
-        )
-    }?;
-
-    let axes = unsafe {
-        std::slice::from_raw_parts(mm_var.axis, mm_var.num_axis as usize)
-            .iter()
-            .map(|a| {
-                Ok(FtVarAxis {
-                    name: CStr::from_ptr(a.name).to_str().unwrap().to_string(),
-
-                    minimum: a.minimum as u32,
-                    def: a.def as u32,
-                    maximum: a.maximum as u32,
-
-                    tag: a.tag,
-                    strid: ft_get_sfnt_name(face, a.strid as u16)?,
-                })
-            })
-    }
-    .collect::<freetype::FtResult<Vec<_>>>()?;
-
-    let named_styles = unsafe {
-        std::slice::from_raw_parts(mm_var.namedstyle, mm_var.num_namedstyles as usize)
-            .iter()
-            .map(|n| {
-                Ok(FtNamedStyle {
-                    coords: std::slice::from_raw_parts(n.coords, mm_var.num_axis as usize)
-                        .iter()
-                        .map(|i| *i as u32)
-                        .collect(),
-
-                    strid: ft_get_sfnt_name(face, n.strid as u16)?,
-                    psid: if n.psid == 0xFFFF {
-                        None
-                    } else {
-                        Some(ft_get_sfnt_name(face, n.psid as u16)?)
-                    },
-                })
-            })
-    }
-    .collect::<freetype::FtResult<Vec<_>>>()?;
-
-    Ok(FtMmVar { axes, named_styles })
-}
-
-fn ft_set_named_instance(face: &mut freetype::Face, named_style: String) -> freetype::FtResult<()> {
-    let FtMmVar { named_styles, .. } = ft_get_mm_var(face)?;
-
-    let instance_index = match named_styles
-        .iter()
-        .enumerate()
-        .find(|(_, n)| n.strid == named_style)
-    {
-        Some((i, _)) => i,
-        None => return freetype::FtResult::Err(freetype::error::Error::InvalidPath),
-    };
-
-    unsafe {
-        ft_checked!(freetype_sys::FT_Set_Named_Instance(
-            face.raw_mut(),
-            instance_index as u32 + 1
-        ))
-    }
-}
-
 struct CairoFace {
     face: Face,
     size: f64,
     height: f64,
+    em_width: f64,
 }
 
 impl CairoFace {
@@ -351,12 +205,48 @@ impl CairoFace {
 
             let metrics = face.size_metrics().unwrap();
 
+            // dbg!(size, metrics);
+
             Ok(Self {
                 face,
                 size,
                 height: (metrics.height as f64) / 64.,
+                em_width: metrics.x_ppem as f64,
             })
         })
+    }
+}
+
+struct TextBlock<'a> {
+    context: &'a Context,
+    face: &'a CairoFace,
+    text: String,
+    extents: TextExtents,
+}
+
+impl<'a> TextBlock<'a> {
+    fn new(context: &'a Context, face: &'a CairoFace, text: impl AsRef<str>) -> AHResult<Self> {
+        context.save()?;
+
+        context.apply_face(face)?;
+        let extents = context.text_extents(text.as_ref())?;
+
+        context.restore()?;
+
+        Ok(Self {
+            context,
+            face,
+            text: text.as_ref().to_string(),
+            extents,
+        })
+    }
+
+    fn height(&self) -> f64 {
+        self.extents.height()
+    }
+
+    fn extents(&self) -> &TextExtents {
+        &self.extents
     }
 }
 
@@ -369,6 +259,31 @@ trait CairoHelpers {
         anchor: (f64, f64),
         text: impl AsRef<str>,
     ) -> AHResult<()>;
+    fn show_anchored_text_block(
+        &self,
+        x: f64,
+        y: f64,
+        anchor: (f64, f64),
+        text_block: &TextBlock,
+    ) -> AHResult<()>;
+}
+
+fn draw_anchored_text(
+    context: &Context,
+    x: f64,
+    y: f64,
+    anchor: (f64, f64),
+    extents: &TextExtents,
+    text: impl AsRef<str>,
+) -> AHResult<()> {
+    context.move_to(
+        x - anchor.0 * extents.width(),
+        y - anchor.1 * extents.height() - extents.y_bearing(),
+    );
+
+    context.show_text(text.as_ref())?;
+
+    Ok(())
 }
 
 impl CairoHelpers for cairo::Context {
@@ -392,14 +307,17 @@ impl CairoHelpers for cairo::Context {
     ) -> AHResult<()> {
         let extents = self.text_extents(text.as_ref())?;
 
-        self.move_to(
-            x - anchor.0 * extents.width(),
-            y - anchor.1 * extents.height() - extents.y_bearing(),
-        );
+        draw_anchored_text(&self, x, y, anchor, &extents, text)
+    }
 
-        self.show_text(text.as_ref())?;
-
-        Ok(())
+    fn show_anchored_text_block(
+        &self,
+        x: f64,
+        y: f64,
+        anchor: (f64, f64),
+        text_block: &TextBlock,
+    ) -> AHResult<()> {
+        draw_anchored_text(&self, x, y, anchor, &text_block.extents, &text_block.text)
     }
 }
 
@@ -563,18 +481,14 @@ fn render_graph(
 static COMFORTAA_VARIABLE: &[u8] = include_bytes!("fonts/Comfortaa-VariableFont_wght.ttf");
 static INTER: &[u8] = include_bytes!("fonts/Inter-VariableFont_slnt,wght.ttf");
 
-pub async fn render_to_png(
+fn render_small_layout(
+    surface: impl AsRef<cairo::Surface>,
+    weather: OwmOneCall,
     width: usize,
     height: usize,
-    num_colors: usize,
     extra: &HashMap<String, String>,
-) -> AHResult<Vec<u8>> {
+) -> AHResult<()> {
     use Constraint::*;
-
-    let weather = crate::weather::fetch().await?;
-    // let weather = crate::weather::mock_data();
-
-    let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width as i32, height as i32)?;
 
     let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
 
@@ -659,6 +573,150 @@ pub async fn render_to_png(
         context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 1.0), &precip_label)?;
 
         render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
+    }
+
+    Ok(())
+}
+
+fn render_large_glance_layout(
+    surface: impl AsRef<cairo::Surface>,
+    weather: OwmOneCall,
+    width: usize,
+    height: usize,
+    extra: &HashMap<String, String>,
+) -> AHResult<()> {
+    use Constraint::*;
+
+    const PADDING: f64 = 15.;
+
+    let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
+    let headline_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
+    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 20., "Regular".to_string())?;
+
+    let context = cairo::Context::new(&surface).unwrap();
+
+    let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+
+    let wd_block = TextBlock::new(
+        &context,
+        &headline_font,
+        &format!(
+            "{}",
+            match now.weekday() {
+                Weekday::Sun => "U",
+                Weekday::Mon => "M",
+                Weekday::Tue => "T",
+                Weekday::Wed => "W",
+                Weekday::Thu => "R",
+                Weekday::Fri => "F",
+                Weekday::Sat => "S",
+            }
+        ),
+    )?;
+
+    let [_, title_v, _, temp_v, _, precip_v, _, mail_v, _] = resolve(
+        height as f64,
+        [
+            Fixed(PADDING),
+            Fixed(wd_block.height() + PADDING + time_font.height),
+            Fixed(PADDING),
+            Fixed(info_font.height),
+            Fixed(PADDING),
+            Fixed(info_font.height),
+            Fixed(PADDING),
+            Grow(1.),
+            Fixed(PADDING),
+        ],
+    )?;
+
+    let [wd_v, _, time_v] = resolve_in(
+        title_v,
+        [
+            Fixed(wd_block.height()),
+            Fixed(PADDING),
+            Fixed(time_font.height),
+        ],
+    )?;
+
+    let [_, inner_h, _] = resolve(width as f64, [Fixed(PADDING), Grow(1.), Fixed(PADDING)])?;
+
+    let [dt_h, high_h, low_h] =
+        resolve_in(inner_h, [Fixed(headline_font.em_width), Grow(1.), Grow(1.)])?;
+
+    #[allow(unused_variables)]
+    let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
+        context.save().unwrap();
+        context.set_source_rgb(r, g, b);
+        context.new_path();
+        context.arc(x + 0.5, y + 0.5, 2.5, 0., 2. * PI);
+        context.fill().unwrap();
+        context.restore().unwrap();
+    };
+
+    context.set_source_rgb(1., 1., 1.);
+    context.paint()?;
+
+    context.set_source_rgb(0., 0., 0.);
+
+    context.apply_face(&headline_font)?;
+    context.show_anchored_text_block(dt_h.middle(), wd_v.start(), (0.5, 0.), &wd_block)?;
+
+    context.apply_face(&time_font)?;
+    context.show_anchored_text(
+        dt_h.middle(),
+        time_v.start(),
+        (0.5, 0.),
+        &format!("{}", now.format("%H:%M")),
+    )?;
+
+    // context.apply_face(&normal_font)?;
+    // context.show_anchored_text(
+    //     inner_h.end(),
+    //     dt_v.start(),
+    //     (1.0, 0.0),
+    //     &format!(
+    //         "{}{}",
+    //         now.format("%H:%M"),
+    //         battery_percent.map_or("".to_string(), |b| format!(", {}%", b))
+    //     ),
+    // )?;
+
+    // let precip_label = match weather.hourly[0] {
+    //     OwmOneCallHour {
+    //         snow: Some(OwmOneCallPrecip { one_hour: snow_mm }),
+    //         ..
+    //     } if snow_mm > 0.5 => format!("Snow: {:.1} cm", snow_mm / 10.),
+    //     OwmOneCallHour {
+    //         rain: Some(OwmOneCallPrecip { one_hour: rain_mm }),
+    //         ..
+    //     } if rain_mm > 0.5 => format!("Rain: {:.1} cm", rain_mm / 10.),
+    //     _ => "".to_string(),
+    // };
+
+    // context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 1.0), &precip_label)?;
+
+    // render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
+
+    Ok(())
+}
+
+pub async fn render_to_png(
+    layout: Layout,
+    width: usize,
+    height: usize,
+    num_colors: usize,
+    extra: &HashMap<String, String>,
+) -> AHResult<Vec<u8>> {
+    let weather = crate::weather::fetch().await?;
+    // let weather = crate::weather::mock_data();
+
+    let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, width as i32, height as i32)?;
+
+    match layout {
+        Layout::Small => render_small_layout(&surface, weather, width, height, extra)?,
+        Layout::LargeGlance => render_large_glance_layout(&surface, weather, width, height, extra)?,
+        _ => {}
     }
 
     if extra.contains_key("truecolor") {

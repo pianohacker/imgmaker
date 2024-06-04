@@ -1,3 +1,5 @@
+use std::env;
+
 use crate::AHResult;
 
 use serde::Deserialize;
@@ -31,11 +33,15 @@ pub struct OwmOneCall {
 }
 
 pub async fn fetch() -> AHResult<OwmOneCall> {
-    reqwest::get(
+    if env::var("WEATHER_USE_MOCK").map_or(false, |s| s == "1") {
+        Ok(mock_data())
+    } else {
+        reqwest::get(
 format!("https://api.openweathermap.org/data/3.0/onecall?lat={}&lon={}&appid={}&units=imperial&exclude=minutely",
 	env!("WEATHER_LAT"),
 	env!("WEATHER_LON"),
 	env!("WEATHER_API_KEY"))).await?.json().await.map_err(|e| e.into())
+    }
 }
 
 pub fn mock_data() -> OwmOneCall {
