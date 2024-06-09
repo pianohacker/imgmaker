@@ -587,10 +587,12 @@ fn render_large_glance_layout(
 ) -> AHResult<()> {
     use Constraint::*;
 
+    const MARGIN: f64 = 30.;
     const PADDING: f64 = 15.;
 
     let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
-    let headline_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let weekday_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 180., "Medium".to_string())?;
     let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
     let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 20., "Regular".to_string())?;
 
@@ -600,7 +602,7 @@ fn render_large_glance_layout(
 
     let wd_block = TextBlock::new(
         &context,
-        &headline_font,
+        &weekday_font,
         &format!(
             "{}",
             match now.weekday() {
@@ -618,7 +620,7 @@ fn render_large_glance_layout(
     let [_, title_v, _, temp_v, _, precip_v, _, mail_v, _] = resolve(
         height as f64,
         [
-            Fixed(PADDING),
+            Fixed(MARGIN),
             Fixed(wd_block.height() + PADDING + time_font.height),
             Fixed(PADDING),
             Fixed(info_font.height),
@@ -626,11 +628,11 @@ fn render_large_glance_layout(
             Fixed(info_font.height),
             Fixed(PADDING),
             Grow(1.),
-            Fixed(PADDING),
+            Fixed(MARGIN),
         ],
     )?;
 
-    let [wd_v, _, time_v] = resolve_in(
+    let [headline_v, _, headline_desc_v] = resolve_in(
         title_v,
         [
             Fixed(wd_block.height()),
@@ -639,10 +641,9 @@ fn render_large_glance_layout(
         ],
     )?;
 
-    let [_, inner_h, _] = resolve(width as f64, [Fixed(PADDING), Grow(1.), Fixed(PADDING)])?;
+    let [_, inner_h, _] = resolve(width as f64, [Fixed(MARGIN), Grow(1.), Fixed(MARGIN)])?;
 
-    let [dt_h, high_h, low_h] =
-        resolve_in(inner_h, [Fixed(headline_font.em_width), Grow(1.), Grow(1.)])?;
+    let [dt_h, now_temp_h] = resolve_in(inner_h, [Fixed(weekday_font.em_width), Grow(1.)])?;
 
     #[allow(unused_variables)]
     let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
@@ -659,15 +660,23 @@ fn render_large_glance_layout(
 
     context.set_source_rgb(0., 0., 0.);
 
-    context.apply_face(&headline_font)?;
-    context.show_anchored_text_block(dt_h.middle(), wd_v.start(), (0.5, 0.), &wd_block)?;
+    context.apply_face(&weekday_font)?;
+    context.show_anchored_text_block(dt_h.middle(), headline_v.start(), (0.5, 0.), &wd_block)?;
 
     context.apply_face(&time_font)?;
     context.show_anchored_text(
         dt_h.middle(),
-        time_v.start(),
+        headline_desc_v.start(),
         (0.5, 0.),
         &format!("{}", now.format("%H:%M")),
+    )?;
+
+    context.apply_face(&headline_temp_font)?;
+    context.show_anchored_text(
+        now_temp_h.middle(),
+        title_v.middle(),
+        (0.5, 0.5),
+        &format!("{:.0}°", weather.current.feels_like),
     )?;
 
     // context.apply_face(&normal_font)?;
