@@ -1,4 +1,5 @@
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
+use bitstream_io::BitWrite;
 use cairo::{freetype::Face, FontFace};
 use cairo::{Context, Surface, TextExtents};
 use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
@@ -106,6 +107,48 @@ fn resolve<const N: usize>(total_size: f64, constraints: [Constraint; N]) -> AHR
     )
 }
 
+fn encode_indexed_data(
+    width: usize,
+    height: usize,
+    num_colors: usize,
+    indexed_gamma: Option<f64>,
+    xrgb_data: impl Deref<Target = [u8]>,
+) -> AHResult<Vec<u8>> {
+    let mut result = Vec::new();
+
+    let indexed_gamma = indexed_gamma.unwrap_or(1.);
+    let palette_levels: Vec<_> = (0..num_colors)
+        .map(|i| ((i as f64 / (num_colors - 1) as f64).powf(indexed_gamma) * 255.).round() as u8)
+        .collect();
+    // let palette_levels: [u8; 4] = [0, 3, 48, 255];
+
+    let needed_bits = ((num_colors as f64).log2().ceil()) as usize;
+    let bit_depth = match needed_bits {
+        ..=1 => png::BitDepth::One,
+        ..=2 => png::BitDepth::Two,
+        ..=4 => png::BitDepth::Four,
+        ..=8 => png::BitDepth::Eight,
+        _ => bail!(
+            "attempt to encode PNG with {} colors needing {} bits",
+            num_colors,
+            needed_bits
+        ),
+    };
+
+    result.extend((*xrgb_data).chunks_exact(4).map(|px| {
+        let x = px[0];
+
+        palette_levels
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, l)| l.abs_diff(x))
+            .unwrap()
+            .0 as u8
+    }));
+
+    Ok(result)
+}
+
 fn encode_truecolor_png(
     width: usize,
     height: usize,
@@ -137,6 +180,7 @@ fn encode_indexed_png(
     width: usize,
     height: usize,
     num_colors: usize,
+    compression: bool,
     indexed_gamma: Option<f64>,
     xrgb_data: impl Deref<Target = [u8]>,
 ) -> AHResult<Vec<u8>> {
@@ -148,7 +192,20 @@ fn encode_indexed_png(
         .collect();
     // let palette_levels: [u8; 4] = [0, 3, 48, 255];
 
-    let indexed_data: Vec<_> = (*xrgb_data)
+    let needed_bits = ((num_colors as f64).log2().ceil()) as usize;
+    let bit_depth = match needed_bits {
+        ..=1 => png::BitDepth::One,
+        ..=2 => png::BitDepth::Two,
+        ..=4 => png::BitDepth::Four,
+        ..=8 => png::BitDepth::Eight,
+        _ => bail!(
+            "attempt to encode PNG with {} colors needing {} bits",
+            num_colors,
+            needed_bits
+        ),
+    };
+
+    let indexed_pixels: Vec<u8> = (*xrgb_data)
         .chunks_exact(4)
         .map(|px| {
             let x = px[0];
@@ -162,11 +219,29 @@ fn encode_indexed_png(
         })
         .collect();
 
+    let indexed_data = if bit_depth == png::BitDepth::Eight {
+        indexed_pixels
+    } else {
+        let mut result = Vec::new();
+        let mut writer = bitstream_io::BitWriter::endian(&mut result, bitstream_io::BigEndian);
+        let bpp = bit_depth as u32;
+
+        for (i, level) in indexed_pixels.iter().enumerate() {
+            if i % width == 0 {
+                writer.byte_align()?;
+            }
+
+            writer.write(bpp, *level)?;
+        }
+        writer.byte_align()?;
+
+        result
+    };
+
     {
         let mut encoder = png::Encoder::new(&mut result, width as u32, height as u32);
 
         encoder.set_color(png::ColorType::Indexed);
-        encoder.set_filter(png::FilterType::NoFilter);
         encoder.set_palette(
             palette_levels
                 .iter()
@@ -174,7 +249,11 @@ fn encode_indexed_png(
                 .flatten()
                 .collect::<Vec<u8>>(),
         );
-        encoder.set_depth(png::BitDepth::Eight);
+
+        encoder.set_depth(bit_depth);
+        if !compression {
+            encoder.set_filter(png::FilterType::NoFilter);
+        }
 
         let mut header = encoder.write_header()?;
 
@@ -587,14 +666,15 @@ fn render_large_glance_layout(
 ) -> AHResult<()> {
     use Constraint::*;
 
-    const MARGIN: f64 = 30.;
-    const PADDING: f64 = 15.;
+    const MARGIN: f64 = 36.;
+    const PADDING: f64 = 18.;
 
     let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
-    let weekday_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
     let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 180., "Medium".to_string())?;
+    let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
     let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
-    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 20., "Regular".to_string())?;
+    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
 
     let context = cairo::Context::new(&surface).unwrap();
 
@@ -602,7 +682,7 @@ fn render_large_glance_layout(
 
     let wd_block = TextBlock::new(
         &context,
-        &weekday_font,
+        &wd_font,
         &format!(
             "{}",
             match now.weekday() {
@@ -622,8 +702,8 @@ fn render_large_glance_layout(
         [
             Fixed(MARGIN),
             Fixed(wd_block.height() + PADDING + time_font.height),
-            Fixed(PADDING),
-            Fixed(info_font.height),
+            Fixed(MARGIN),
+            Fixed(temp_font.height + PADDING + time_font.height),
             Fixed(PADDING),
             Fixed(info_font.height),
             Fixed(PADDING),
@@ -641,9 +721,20 @@ fn render_large_glance_layout(
         ],
     )?;
 
+    let [temp_num_v, _, temp_time_v] = resolve_in(
+        temp_v,
+        [
+            Fixed(temp_font.height),
+            Fixed(PADDING),
+            Fixed(time_font.height),
+        ],
+    )?;
+
     let [_, inner_h, _] = resolve(width as f64, [Fixed(MARGIN), Grow(1.), Fixed(MARGIN)])?;
 
-    let [dt_h, now_temp_h] = resolve_in(inner_h, [Fixed(weekday_font.em_width), Grow(1.)])?;
+    let [now_temp_h, dt_h] = resolve_in(inner_h, [Grow(1.), Fixed(wd_font.em_width)])?;
+
+    let [high_temp_h, _, low_temp_h] = resolve_in(inner_h, [Grow(1.), Fixed(PADDING), Grow(1.)])?;
 
     #[allow(unused_variables)]
     let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
@@ -660,7 +751,7 @@ fn render_large_glance_layout(
 
     context.set_source_rgb(0., 0., 0.);
 
-    context.apply_face(&weekday_font)?;
+    context.apply_face(&wd_font)?;
     context.show_anchored_text_block(dt_h.middle(), headline_v.start(), (0.5, 0.), &wd_block)?;
 
     context.apply_face(&time_font)?;
@@ -673,10 +764,66 @@ fn render_large_glance_layout(
 
     context.apply_face(&headline_temp_font)?;
     context.show_anchored_text(
-        now_temp_h.middle(),
+        now_temp_h.start(),
         title_v.middle(),
-        (0.5, 0.5),
+        (0., 0.5),
         &format!("{:.0}°", weather.current.feels_like),
+    )?;
+
+    let high_24h = weather
+        .hourly
+        .iter()
+        .take(24)
+        .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+        .unwrap();
+
+    let low_24h = weather
+        .hourly
+        .iter()
+        .take(24)
+        .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+        .unwrap();
+
+    context.apply_face(&temp_font)?;
+    context.show_anchored_text(
+        high_temp_h.middle(),
+        temp_num_v.middle(),
+        (0.5, 0.5),
+        &format!("{:.0}°", high_24h.feels_like),
+    )?;
+
+    context.show_anchored_text(
+        low_temp_h.middle(),
+        temp_num_v.middle(),
+        (0.5, 0.5),
+        &format!("{:.0}°", low_24h.feels_like),
+    )?;
+
+    context.apply_face(&time_font)?;
+    context.show_anchored_text(
+        high_temp_h.middle(),
+        temp_time_v.start(),
+        (0.5, 0.),
+        &format!(
+            "High @ {}",
+            Local
+                .timestamp_opt(high_24h.dt as i64, 0)
+                .unwrap()
+                .format("%H:%M")
+        ),
+    )?;
+
+    context.show_anchored_text(
+        low_temp_h.middle(),
+        temp_time_v.start(),
+        (0.5, 0.),
+        &format!(
+            "Low @ {}",
+            Local
+                .timestamp_opt(low_24h.dt as i64, 0)
+                .unwrap()
+                .format("%H:%M")
+        ),
     )?;
 
     // context.apply_face(&normal_font)?;
@@ -715,6 +862,7 @@ pub async fn render_to_png(
     width: usize,
     height: usize,
     num_colors: usize,
+    compression: bool,
     extra: &HashMap<String, String>,
 ) -> AHResult<Vec<u8>> {
     let weather = crate::weather::fetch().await?;
@@ -728,13 +876,24 @@ pub async fn render_to_png(
         _ => {}
     }
 
-    if extra.contains_key("truecolor") {
+    if extra.contains_key("idat") {
+        encode_indexed_data(
+            width,
+            height,
+            num_colors,
+            extra
+                .get("indexed_gamma")
+                .and_then(|g| g.parse::<f64>().ok()),
+            surface.take_data().unwrap(),
+        )
+    } else if extra.contains_key("truecolor") {
         encode_truecolor_png(width, height, surface.take_data().unwrap())
     } else {
         encode_indexed_png(
             width,
             height,
             num_colors,
+            compression,
             extra
                 .get("indexed_gamma")
                 .and_then(|g| g.parse::<f64>().ok()),
