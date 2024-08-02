@@ -27,7 +27,7 @@ struct ChartOptions {
     width: Option<usize>,
     height: Option<usize>,
     num_colors: Option<usize>,
-    compression: Option<bool>,
+    basic_png: Option<bool>,
 
     #[serde(flatten)]
     extra: HashMap<String, String>,
@@ -44,7 +44,7 @@ async fn root(options: Query<ChartOptions>) -> (HeaderMap, Vec<u8>) {
             options.width.unwrap_or(400),
             options.height.unwrap_or(300),
             options.num_colors.unwrap_or(4),
-            options.compression.unwrap_or(false),
+            options.basic_png.unwrap_or(false),
             &options.extra,
         )
         .await

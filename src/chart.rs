@@ -180,7 +180,7 @@ fn encode_indexed_png(
     width: usize,
     height: usize,
     num_colors: usize,
-    compression: bool,
+    basic_png: bool,
     indexed_gamma: Option<f64>,
     xrgb_data: impl Deref<Target = [u8]>,
 ) -> AHResult<Vec<u8>> {
@@ -193,16 +193,20 @@ fn encode_indexed_png(
     // let palette_levels: [u8; 4] = [0, 3, 48, 255];
 
     let needed_bits = ((num_colors as f64).log2().ceil()) as usize;
-    let bit_depth = match needed_bits {
-        ..=1 => png::BitDepth::One,
-        ..=2 => png::BitDepth::Two,
-        ..=4 => png::BitDepth::Four,
-        ..=8 => png::BitDepth::Eight,
-        _ => bail!(
-            "attempt to encode PNG with {} colors needing {} bits",
-            num_colors,
-            needed_bits
-        ),
+    let bit_depth = if basic_png {
+        png::BitDepth::Eight
+    } else {
+        match needed_bits {
+            ..=1 => png::BitDepth::One,
+            ..=2 => png::BitDepth::Two,
+            ..=4 => png::BitDepth::Four,
+            ..=8 => png::BitDepth::Eight,
+            _ => bail!(
+                "attempt to encode PNG with {} colors needing {} bits",
+                num_colors,
+                needed_bits
+            ),
+        }
     };
 
     let indexed_pixels: Vec<u8> = (*xrgb_data)
@@ -251,7 +255,7 @@ fn encode_indexed_png(
         );
 
         encoder.set_depth(bit_depth);
-        if !compression {
+        if basic_png {
             encoder.set_filter(png::FilterType::NoFilter);
         }
 
@@ -862,7 +866,7 @@ pub async fn render_to_png(
     width: usize,
     height: usize,
     num_colors: usize,
-    compression: bool,
+    basic_png: bool,
     extra: &HashMap<String, String>,
 ) -> AHResult<Vec<u8>> {
     let weather = crate::weather::fetch().await?;
@@ -893,7 +897,7 @@ pub async fn render_to_png(
             width,
             height,
             num_colors,
-            compression,
+            basic_png,
             extra
                 .get("indexed_gamma")
                 .and_then(|g| g.parse::<f64>().ok()),
