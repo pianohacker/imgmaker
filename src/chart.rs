@@ -675,14 +675,15 @@ fn render_large_glance_layout(
 
     let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
     let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
-    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 180., "Medium".to_string())?;
+    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 180., "Bold".to_string())?;
     let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
     let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
     let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
 
     let context = cairo::Context::new(&surface).unwrap();
 
-    let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+    // let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+    let now = Local::now();
 
     let wd_block = TextBlock::new(
         &context,
