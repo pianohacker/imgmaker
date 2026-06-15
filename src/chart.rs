@@ -20,6 +20,7 @@ pub enum Layout {
     Small,
     LargeGlance,
     LargeDetail,
+    LargeLandscape,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -324,6 +325,10 @@ impl<'a> TextBlock<'a> {
         })
     }
 
+    fn width(&self) -> f64 {
+        self.extents.width()
+    }
+
     fn height(&self) -> f64 {
         self.extents.height()
     }
@@ -498,6 +503,321 @@ fn render_graph(
     }
     context.stroke()?;
 
+    context.apply_face(font)?;
+    for (_, dt, hour) in &boundaries {
+        context.set_source_rgb(0., 0., 0.);
+        context.show_anchored_text(
+            dt_to_x(hour.dt),
+            labels_v.end(),
+            (0.5, 1.0),
+            format!(
+                "{}",
+                dt.format(if dt.hour() == 12 { "%H" } else { "%H %a" })
+            ),
+        )?;
+    }
+
+    let day_boundaries: Vec<_> = iter::once(0)
+        .chain(
+            boundaries
+                .into_iter()
+                .filter_map(|(i, dt, _)| if dt.hour() == 0 { Some(i) } else { None }),
+        )
+        .chain(iter::once(hourly.len()))
+        .collect();
+
+    let draw_minmax_label = |hour: &OwmOneCallHour, y_offset| -> AHResult<()> {
+        let x = dt_to_x(hour.dt);
+        let y = temp_to_y(hour.feels_like) + y_offset;
+
+        context.set_source_rgba(1., 1., 1., 0.8);
+        context.new_path();
+        context.rectangle(x - 7., y - 10., 14., 11.);
+        context.fill()?;
+
+        context.set_source_rgb(0., 0., 0.);
+        context.show_anchored_text(x, y, (0.5, 1.0), format!("{:.0}", hour.feels_like))?;
+
+        Ok(())
+    };
+
+    for window in day_boundaries.windows(2) {
+        let start = window[0];
+        let end = window[1];
+
+        if (end - start) < 6 {
+            continue;
+        }
+
+        let has_min_feels_like = hourly[start..end]
+            .iter()
+            .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+            .unwrap();
+
+        let has_max_feels_like = hourly[start..end]
+            .iter()
+            .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
+            .unwrap();
+
+        draw_minmax_label(has_min_feels_like, -5.)?;
+        draw_minmax_label(has_max_feels_like, 11.)?;
+    }
+
+    Ok(())
+}
+
+fn render_large_graph(
+    context: &cairo::Context,
+    font: &CairoFace,
+    h: Region,
+    v: Region,
+    hourly: &Vec<OwmOneCallHour>,
+) -> AHResult<()> {
+    #[allow(unused_variables)]
+    let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
+        context.save().unwrap();
+        context.set_source_rgb(r, g, b);
+        context.new_path();
+        context.arc(x + 0.5, y + 0.5, 2.5, 0., 2. * PI);
+        context.fill().unwrap();
+        context.restore().unwrap();
+    };
+
+    let [_, graph_h, _] = resolve_in(
+        h,
+        [
+            Constraint::Fixed(5.),
+            Constraint::Grow(1.),
+            Constraint::Fixed(5.),
+        ],
+    )?;
+
+    let [graph_v, _, labels_v] = resolve_in(
+        v,
+        [
+            Constraint::Grow(1.),
+            Constraint::Fixed(5.),
+            Constraint::Fixed(font.height),
+        ],
+    )?;
+
+    let mut hourly = hourly.clone();
+    hourly.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
+
+    let min_dt = hourly[0].dt;
+    let max_dt = hourly[hourly.len() - 1].dt;
+    let dt_span = max_dt - min_dt;
+    let dt_to_x = |dt: f64| -> f64 { graph_h.start() + (dt - min_dt) / dt_span * graph_h.size };
+    let hour_x_ratio = dt_to_x(hourly[1].dt) - dt_to_x(hourly[0].dt);
+
+    let min_temp = hourly
+        .iter()
+        .map(|h| h.temp.min(h.feels_like))
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap();
+
+    let max_temp = hourly
+        .iter()
+        .map(|h| h.temp.max(h.feels_like))
+        .max_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap();
+
+    let temp_y_ratio = -(graph_v.size) / (max_temp - min_temp);
+    let temp_to_y = |temp: f64| -> f64 {
+        graph_v.start() + (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp))
+    };
+
+    let boundaries: Vec<_> = hourly
+        .iter()
+        .enumerate()
+        .map(|(i, hour)| (i, Local.timestamp_opt(hour.dt as i64, 0).unwrap(), hour))
+        .filter(|(_, dt, _)| dt.hour() % 12 == 0)
+        .collect();
+
+    for (_, _, hour) in &boundaries {
+        let x = dt_to_x(hour.dt);
+
+        context.set_source_rgb(2. / 3., 2. / 3., 2. / 3.);
+        context.set_line_width(1.);
+
+        context.new_path();
+        context.move_to(
+            px_center(x),
+            (temp_to_y(hour.temp).min(temp_to_y(hour.feels_like)) - 5.).max(graph_v.start()),
+        );
+        context.line_to(
+            px_center(x),
+            (temp_to_y(hour.temp).max(temp_to_y(hour.feels_like)) + 5.).min(graph_v.end()),
+        );
+        context.stroke()?;
+    }
+
+    context.set_source_rgb(0., 0., 0.);
+
+    let slopes: Vec<_> = hourly
+        .windows(2)
+        .map(|w| (w[1].feels_like - w[0].feels_like) * temp_y_ratio / hour_x_ratio)
+        .collect();
+
+    let point_slopes: Vec<_> = iter::once(slopes[0])
+        .chain(slopes.iter().map(|a| *a))
+        .chain(iter::once(slopes[slopes.len() - 1]))
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|w| (w[0] + w[1]) / 2.)
+        .collect();
+
+    dbg!(&slopes, &point_slopes);
+
+    // context.new_path();
+    // context.set_line_width(1.5);
+    // for hour in &hourly {
+    //     context.line_to(dt_to_x(hour.dt), temp_to_y(hour.temp));
+    // }
+    // context.stroke()?;
+
+    for hour in &hourly {
+        dbgdot(dt_to_x(hour.dt), temp_to_y(hour.feels_like), (0., 1., 0.));
+    }
+
+    context.set_source_rgba(1., 0., 0., 0.);
+    context.new_path();
+    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
+    context.set_line_width(1.0);
+    for (i, hour) in hourly.iter().enumerate().skip(1) {
+        let slope_a = point_slopes[i - 1];
+        let slope_b = point_slopes[i];
+        context.curve_to(
+            dt_to_x(hourly[i - 1].dt) + hour_x_ratio * 0.5,
+            temp_to_y(hourly[i - 1].feels_like) + slope_a * 0.5 * hour_x_ratio,
+            dt_to_x(hour.dt) - hour_x_ratio * 0.5,
+            temp_to_y(hour.feels_like) - slope_b * 0.5 * hour_x_ratio,
+            dt_to_x(hour.dt),
+            temp_to_y(hour.feels_like),
+        );
+    }
+    context.stroke()?;
+
+    context.set_source_rgba(0., 0., 1., 0.);
+    context.new_path();
+    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
+    context.set_line_width(1.0);
+    let mut x = graph_h.start();
+    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
+        let x_0 = dt_to_x(hour.dt);
+        let x_1 = dt_to_x(hourly[i + 1].dt);
+        let f_0 = temp_to_y(hour.feels_like);
+        let f_1 = temp_to_y(hourly[i + 1].feels_like);
+        let df_0 = point_slopes[i];
+        let df_1 = point_slopes[i + 1];
+
+        let a = 2. * f_0 - 2. * f_1 + df_0 + df_1;
+        let b = -3. * f_0 + 3. * f_1 - 2. * df_0 - df_1;
+        let c = df_0;
+        let d = f_0;
+
+        if i == 0 {
+            dbg!(&x_0, &x_1, &f_0, &f_1, &df_0, &df_1, &a, &b, &c, &d,);
+        }
+
+        while x < x_1 {
+            let eval_x = (x - x_0) / (x_1 - x_0);
+            context.line_to(x, ((a * eval_x + b) * eval_x + c) * eval_x + d);
+            x += 1.;
+        }
+    }
+    context.stroke()?;
+
+    let akima_slopes: Vec<_> = iter::once(slopes[0])
+        .chain(iter::once((slopes[0] + slopes[1]) / 2.))
+        .chain(slopes.windows(4).map(|m| {
+            let denom = (m[3] - m[2]).abs() + (m[1] - m[0]).abs();
+            ((m[3] - m[2]).abs() * m[1] + (m[1] - m[0]).abs() * m[2])
+                / (if denom == 0. {
+                    (m[1] + m[2]) / 2.
+                } else {
+                    denom
+                })
+        }))
+        .chain(iter::once(
+            (slopes[slopes.len() - 2] + slopes[slopes.len() - 1]) / 2.,
+        ))
+        .chain(iter::once(slopes[slopes.len() - 1]))
+        .collect();
+    dbg!(akima_slopes.len(), &akima_slopes);
+    context.set_source_rgba(1., 0., 0., 0.8);
+    context.new_path();
+    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
+    context.set_line_width(1.0);
+    let mut x = graph_h.start();
+    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
+        let x_0 = dt_to_x(hour.dt);
+        let x_1 = dt_to_x(hourly[i + 1].dt);
+
+        let a = temp_to_y(hour.feels_like);
+        let b = akima_slopes[i];
+        let c = (3. * slopes[i] - 2. * akima_slopes[i] - akima_slopes[i + 1]) / (x_1 - x_0);
+        let d = (akima_slopes[i] + akima_slopes[i + 1] - 2. * slopes[i]) / (x_1 - x_0).powi(2);
+
+        if i == 0 {
+            dbg!(&a, &b, &c, &d,);
+        }
+
+        while x < x_1 {
+            let mu = x - x_0;
+            context.line_to(x, ((d * mu + c) * mu + b) * mu + a);
+            x += 1.;
+        }
+    }
+    context.stroke()?;
+
+    const BIAS: f64 = 0.;
+    const TENSION: f64 = 0.7;
+    context.set_source_rgba(0., 1., 0., 0.);
+    context.new_path();
+    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
+    context.set_line_width(1.0);
+    let mut x = graph_h.start();
+    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
+        let x_0 = dt_to_x(hour.dt);
+        let x_1 = dt_to_x(hourly[i + 1].dt);
+
+        let y0 = temp_to_y((if i == 0 { hour } else { &hourly[i - 1] }).feels_like);
+        let y1 = temp_to_y(hour.feels_like);
+        let y2 = temp_to_y(hourly[i + 1].feels_like);
+        let y3 = temp_to_y(
+            (if i == hourly.len() - 1 {
+                hour
+            } else {
+                &hourly[i + 1]
+            })
+            .feels_like,
+        );
+
+        let m0 = (y1 - y0) * (1. + BIAS) * (1. - TENSION) / 2.
+            + (y2 - y1) * (1. - BIAS) * (1. - TENSION) / 2.;
+        let m1 = (y2 - y1) * (1. + BIAS) * (1. - TENSION) / 2.
+            + (y3 - y2) * (1. - BIAS) * (1. - TENSION) / 2.;
+
+        // dbg!(i, y0, y1, y2, y3);
+
+        while x < x_1 {
+            let mu = (x - x_0) / (x_1 - x_0);
+            let mu2 = mu * mu;
+            let mu3 = mu2 * mu;
+            let a0 = 2. * mu3 - 3. * mu2 + 1.;
+            let a1 = mu3 - 2. * mu2 + mu;
+            let a2 = mu3 - mu2;
+            let a3 = -2. * mu3 + 3. * mu2;
+
+            let eval_x = (x - x_0) / (x_1 - x_0);
+            context.line_to(x, (a0 * y1 + a1 * m0 + a2 * m1 + a3 * y2));
+            x += 1.;
+        }
+    }
+    context.stroke()?;
+
+    context.set_source_rgb(0., 0., 0.);
     context.apply_face(font)?;
     for (_, dt, hour) in &boundaries {
         context.set_source_rgb(0., 0., 0.);
@@ -862,6 +1182,140 @@ fn render_large_glance_layout(
     Ok(())
 }
 
+fn render_large_landscape_layout(
+    surface: impl AsRef<cairo::Surface>,
+    weather: OwmOneCall,
+    width: usize,
+    height: usize,
+    extra: &HashMap<String, String>,
+) -> AHResult<()> {
+    use Constraint::*;
+
+    const MARGIN: f64 = 36.;
+    const PADDING: f64 = 18.;
+
+    let tiny_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 18., "Bold".to_string())?;
+    let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
+    let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
+    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
+
+    let context = cairo::Context::new(&surface).unwrap();
+
+    // let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+    let now = Local::now();
+
+    let sizing_temp_block = TextBlock::new(&context, &temp_font, "000°")?;
+
+    let wd_block = TextBlock::new(
+        &context,
+        &wd_font,
+        &format!(
+            "{}",
+            match now.weekday() {
+                Weekday::Sun => "U",
+                Weekday::Mon => "M",
+                Weekday::Tue => "T",
+                Weekday::Wed => "W",
+                Weekday::Thu => "R",
+                Weekday::Fri => "F",
+                Weekday::Sat => "S",
+            }
+        ),
+    )?;
+
+    let [_, inner_v, _] = resolve(height as f64, [Fixed(MARGIN), Grow(1.), Fixed(MARGIN)])?;
+
+    let [now_temp_v, _, wd_v, _, time_v] = resolve_in(
+        inner_v,
+        [
+            Fixed(headline_temp_font.height),
+            Fixed(PADDING),
+            Fixed(wd_block.height()),
+            Fixed(PADDING),
+            Fixed(time_font.height),
+        ],
+    )?;
+
+    let [_, graph_h, _, sidebar_h, _] = resolve(
+        width as f64,
+        [
+            Fixed(MARGIN),
+            Grow(1.),
+            Fixed(PADDING),
+            Fixed(sizing_temp_block.width()),
+            Fixed(MARGIN),
+        ],
+    )?;
+
+    #[allow(unused_variables)]
+    let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
+        context.save().unwrap();
+        context.set_source_rgb(r, g, b);
+        context.new_path();
+        context.arc(x + 0.5, y + 0.5, 2.5, 0., 2. * PI);
+        context.fill().unwrap();
+        context.restore().unwrap();
+    };
+
+    context.set_source_rgb(1., 1., 1.);
+    context.paint()?;
+
+    context.set_source_rgb(0., 0., 0.);
+
+    context.apply_face(&headline_temp_font)?;
+    context.show_anchored_text(
+        sidebar_h.middle(),
+        now_temp_v.start(),
+        (0.5, 0.),
+        &format!("{:.0}°", weather.current.feels_like),
+    )?;
+
+    context.apply_face(&wd_font)?;
+    context.show_anchored_text_block(sidebar_h.middle(), wd_v.start(), (0.5, 0.), &wd_block)?;
+
+    context.apply_face(&time_font)?;
+    context.show_anchored_text(
+        sidebar_h.middle(),
+        time_v.start(),
+        (0.5, 0.),
+        &format!("{}", now.format("%H:%M")),
+    )?;
+
+    render_large_graph(&context, &tiny_font, graph_h, inner_v, &weather.hourly)?;
+
+    // context.apply_face(&normal_font)?;
+    // context.show_anchored_text(
+    //     inner_h.end(),
+    //     dt_v.start(),
+    //     (1.0, 0.0),
+    //     &format!(
+    //         "{}{}",
+    //         now.format("%H:%M"),
+    //         battery_percent.map_or("".to_string(), |b| format!(", {}%", b))
+    //     ),
+    // )?;
+
+    // let precip_label = match weather.hourly[0] {
+    //     OwmOneCallHour {
+    //         snow: Some(OwmOneCallPrecip { one_hour: snow_mm }),
+    //         ..
+    //     } if snow_mm > 0.5 => format!("Snow: {:.1} cm", snow_mm / 10.),
+    //     OwmOneCallHour {
+    //         rain: Some(OwmOneCallPrecip { one_hour: rain_mm }),
+    //         ..
+    //     } if rain_mm > 0.5 => format!("Rain: {:.1} cm", rain_mm / 10.),
+    //     _ => "".to_string(),
+    // };
+
+    // context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 1.0), &precip_label)?;
+
+    // render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
+
+    Ok(())
+}
+
 pub async fn render_to_png(
     layout: Layout,
     width: usize,
@@ -878,6 +1332,9 @@ pub async fn render_to_png(
     match layout {
         Layout::Small => render_small_layout(&surface, weather, width, height, extra)?,
         Layout::LargeGlance => render_large_glance_layout(&surface, weather, width, height, extra)?,
+        Layout::LargeLandscape => {
+            render_large_landscape_layout(&surface, weather, width, height, extra)?
+        }
         _ => {}
     }
 
