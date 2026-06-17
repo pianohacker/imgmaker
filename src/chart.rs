@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail};
 use bitstream_io::BitWrite;
 use cairo::{freetype::Face, FontFace};
-use cairo::{Context, Surface, TextExtents};
+use cairo::{Context, Pattern, TextExtents};
 use chrono::{Datelike, Local, TimeZone, Timelike, Weekday};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -592,10 +592,11 @@ fn render_large_graph(
         ],
     )?;
 
-    let [graph_v, _, labels_v] = resolve_in(
+    let [graph_v, _, ticks_v, labels_v] = resolve_in(
         v,
         [
             Constraint::Grow(1.),
+            Constraint::Fixed(5.),
             Constraint::Fixed(5.),
             Constraint::Fixed(font.height),
         ],
@@ -634,99 +635,23 @@ fn render_large_graph(
         .filter(|(_, dt, _)| dt.hour() % 12 == 0)
         .collect();
 
+    context.save()?;
+    context.set_source_rgb(12. / 15., 12. / 15., 12. / 15.);
+    context.set_line_width(1.);
     for (_, _, hour) in &boundaries {
         let x = dt_to_x(hour.dt);
 
-        context.set_source_rgb(2. / 3., 2. / 3., 2. / 3.);
-        context.set_line_width(1.);
-
         context.new_path();
-        context.move_to(
-            px_center(x),
-            (temp_to_y(hour.temp).min(temp_to_y(hour.feels_like)) - 5.).max(graph_v.start()),
-        );
-        context.line_to(
-            px_center(x),
-            (temp_to_y(hour.temp).max(temp_to_y(hour.feels_like)) + 5.).min(graph_v.end()),
-        );
+        context.move_to(px_center(x), graph_v.start());
+        context.line_to(px_center(x), graph_v.end());
         context.stroke()?;
     }
-
-    context.set_source_rgb(0., 0., 0.);
+    context.restore()?;
 
     let slopes: Vec<_> = hourly
         .windows(2)
         .map(|w| (w[1].feels_like - w[0].feels_like) * temp_y_ratio / hour_x_ratio)
         .collect();
-
-    let point_slopes: Vec<_> = iter::once(slopes[0])
-        .chain(slopes.iter().map(|a| *a))
-        .chain(iter::once(slopes[slopes.len() - 1]))
-        .collect::<Vec<_>>()
-        .windows(2)
-        .map(|w| (w[0] + w[1]) / 2.)
-        .collect();
-
-    dbg!(&slopes, &point_slopes);
-
-    // context.new_path();
-    // context.set_line_width(1.5);
-    // for hour in &hourly {
-    //     context.line_to(dt_to_x(hour.dt), temp_to_y(hour.temp));
-    // }
-    // context.stroke()?;
-
-    for hour in &hourly {
-        dbgdot(dt_to_x(hour.dt), temp_to_y(hour.feels_like), (0., 1., 0.));
-    }
-
-    context.set_source_rgba(1., 0., 0., 0.);
-    context.new_path();
-    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
-    context.set_line_width(1.0);
-    for (i, hour) in hourly.iter().enumerate().skip(1) {
-        let slope_a = point_slopes[i - 1];
-        let slope_b = point_slopes[i];
-        context.curve_to(
-            dt_to_x(hourly[i - 1].dt) + hour_x_ratio * 0.5,
-            temp_to_y(hourly[i - 1].feels_like) + slope_a * 0.5 * hour_x_ratio,
-            dt_to_x(hour.dt) - hour_x_ratio * 0.5,
-            temp_to_y(hour.feels_like) - slope_b * 0.5 * hour_x_ratio,
-            dt_to_x(hour.dt),
-            temp_to_y(hour.feels_like),
-        );
-    }
-    context.stroke()?;
-
-    context.set_source_rgba(0., 0., 1., 0.);
-    context.new_path();
-    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
-    context.set_line_width(1.0);
-    let mut x = graph_h.start();
-    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
-        let x_0 = dt_to_x(hour.dt);
-        let x_1 = dt_to_x(hourly[i + 1].dt);
-        let f_0 = temp_to_y(hour.feels_like);
-        let f_1 = temp_to_y(hourly[i + 1].feels_like);
-        let df_0 = point_slopes[i];
-        let df_1 = point_slopes[i + 1];
-
-        let a = 2. * f_0 - 2. * f_1 + df_0 + df_1;
-        let b = -3. * f_0 + 3. * f_1 - 2. * df_0 - df_1;
-        let c = df_0;
-        let d = f_0;
-
-        if i == 0 {
-            dbg!(&x_0, &x_1, &f_0, &f_1, &df_0, &df_1, &a, &b, &c, &d,);
-        }
-
-        while x < x_1 {
-            let eval_x = (x - x_0) / (x_1 - x_0);
-            context.line_to(x, ((a * eval_x + b) * eval_x + c) * eval_x + d);
-            x += 1.;
-        }
-    }
-    context.stroke()?;
 
     let akima_slopes: Vec<_> = iter::once(slopes[0])
         .chain(iter::once((slopes[0] + slopes[1]) / 2.))
@@ -744,11 +669,12 @@ fn render_large_graph(
         ))
         .chain(iter::once(slopes[slopes.len() - 1]))
         .collect();
-    dbg!(akima_slopes.len(), &akima_slopes);
-    context.set_source_rgba(1., 0., 0., 0.8);
+
+    context.push_group();
+    context.set_source_rgb(3. / 15., 3. / 15., 3. / 15.);
     context.new_path();
     context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
-    context.set_line_width(1.0);
+    context.set_line_width(2.0);
     let mut x = graph_h.start();
     for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
         let x_0 = dt_to_x(hour.dt);
@@ -759,63 +685,40 @@ fn render_large_graph(
         let c = (3. * slopes[i] - 2. * akima_slopes[i] - akima_slopes[i + 1]) / (x_1 - x_0);
         let d = (akima_slopes[i] + akima_slopes[i + 1] - 2. * slopes[i]) / (x_1 - x_0).powi(2);
 
-        if i == 0 {
-            dbg!(&a, &b, &c, &d,);
-        }
-
         while x < x_1 {
             let mu = x - x_0;
             context.line_to(x, ((d * mu + c) * mu + b) * mu + a);
             x += 1.;
         }
     }
+    context.stroke_preserve()?;
+    let lines_pattern = context.pop_group()?;
+    context.push_group();
+    context.set_line_width(5.);
     context.stroke()?;
+    let lines_thick_pattern = context.pop_group()?;
 
-    const BIAS: f64 = 0.;
-    const TENSION: f64 = 0.7;
-    context.set_source_rgba(0., 1., 0., 0.);
-    context.new_path();
-    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
-    context.set_line_width(1.0);
-    let mut x = graph_h.start();
-    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
-        let x_0 = dt_to_x(hour.dt);
-        let x_1 = dt_to_x(hourly[i + 1].dt);
+    context.set_source(&lines_pattern)?;
+    context.paint()?;
 
-        let y0 = temp_to_y((if i == 0 { hour } else { &hourly[i - 1] }).feels_like);
-        let y1 = temp_to_y(hour.feels_like);
-        let y2 = temp_to_y(hourly[i + 1].feels_like);
-        let y3 = temp_to_y(
-            (if i == hourly.len() - 1 {
-                hour
-            } else {
-                &hourly[i + 1]
-            })
-            .feels_like,
-        );
+    let lowest_y_tick = ((min_temp / 10.).ceil() * 10.) as usize;
+    let highest_y_tick = ((max_temp / 10.).floor() * 10.) as usize;
 
-        let m0 = (y1 - y0) * (1. + BIAS) * (1. - TENSION) / 2.
-            + (y2 - y1) * (1. - BIAS) * (1. - TENSION) / 2.;
-        let m1 = (y2 - y1) * (1. + BIAS) * (1. - TENSION) / 2.
-            + (y3 - y2) * (1. - BIAS) * (1. - TENSION) / 2.;
+    context.push_group();
+    context.save()?;
+    context.set_source_rgb(0., 0., 0.);
+    context.set_line_width(3.);
+    for temp in (lowest_y_tick..=highest_y_tick).step_by(10) {
+        let y = temp_to_y(temp as f64);
 
-        // dbg!(i, y0, y1, y2, y3);
-
-        while x < x_1 {
-            let mu = (x - x_0) / (x_1 - x_0);
-            let mu2 = mu * mu;
-            let mu3 = mu2 * mu;
-            let a0 = 2. * mu3 - 3. * mu2 + 1.;
-            let a1 = mu3 - 2. * mu2 + mu;
-            let a2 = mu3 - mu2;
-            let a3 = -2. * mu3 + 3. * mu2;
-
-            let eval_x = (x - x_0) / (x_1 - x_0);
-            context.line_to(x, (a0 * y1 + a1 * m0 + a2 * m1 + a3 * y2));
-            x += 1.;
-        }
+        context.new_path();
+        context.move_to(graph_h.start(), px_center(y));
+        context.line_to(graph_h.end(), px_center(y));
+        context.stroke()?;
     }
-    context.stroke()?;
+    context.restore()?;
+    context.pop_group_to_source()?;
+    context.mask(lines_thick_pattern)?;
 
     context.set_source_rgb(0., 0., 0.);
     context.apply_face(font)?;
@@ -827,7 +730,7 @@ fn render_large_graph(
             (0.5, 1.0),
             format!(
                 "{}",
-                dt.format(if dt.hour() == 12 { "%H" } else { "%H %a" })
+                dt.format(if dt.hour() == 12 { "%H:00" } else { "%a" })
             ),
         )?;
     }
@@ -845,13 +748,20 @@ fn render_large_graph(
         let x = dt_to_x(hour.dt);
         let y = temp_to_y(hour.feels_like) + y_offset;
 
+        let label_block = TextBlock::new(&context, &font, format!("{:.0}", hour.feels_like))?;
+
         context.set_source_rgba(1., 1., 1., 0.8);
         context.new_path();
-        context.rectangle(x - 7., y - 10., 14., 11.);
+        context.rectangle(
+            x - label_block.width() / 2. - 3.,
+            y - label_block.height() - 3.,
+            label_block.width() + 6.,
+            label_block.height() + 6.,
+        );
         context.fill()?;
 
         context.set_source_rgb(0., 0., 0.);
-        context.show_anchored_text(x, y, (0.5, 1.0), format!("{:.0}", hour.feels_like))?;
+        context.show_anchored_text(x, y, (0.5, 1.0), label_block.text)?;
 
         Ok(())
     };
