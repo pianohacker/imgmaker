@@ -637,7 +637,7 @@ fn render_large_graph(
 
     context.save()?;
     context.set_source_rgb(12. / 15., 12. / 15., 12. / 15.);
-    context.set_line_width(1.);
+    context.set_line_width(2.);
     for (_, _, hour) in &boundaries {
         let x = dt_to_x(hour.dt);
 
@@ -671,10 +671,10 @@ fn render_large_graph(
         .collect();
 
     context.push_group();
-    context.set_source_rgb(3. / 15., 3. / 15., 3. / 15.);
+    context.set_source_rgb(0. / 15., 0. / 15., 0. / 15.);
     context.new_path();
     context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
-    context.set_line_width(2.0);
+    context.set_line_width(4.0);
     let mut x = graph_h.start();
     for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
         let x_0 = dt_to_x(hour.dt);
@@ -694,7 +694,7 @@ fn render_large_graph(
     context.stroke_preserve()?;
     let lines_pattern = context.pop_group()?;
     context.push_group();
-    context.set_line_width(5.);
+    context.set_line_width(8.);
     context.stroke()?;
     let lines_thick_pattern = context.pop_group()?;
 
@@ -707,7 +707,7 @@ fn render_large_graph(
     context.push_group();
     context.save()?;
     context.set_source_rgb(0., 0., 0.);
-    context.set_line_width(3.);
+    context.set_line_width(4.);
     for temp in (lowest_y_tick..=highest_y_tick).step_by(10) {
         let y = temp_to_y(temp as f64);
 
@@ -1104,7 +1104,7 @@ fn render_large_landscape_layout(
     const MARGIN: f64 = 36.;
     const PADDING: f64 = 18.;
 
-    let tiny_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 18., "Bold".to_string())?;
+    let graph_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Bold".to_string())?;
     let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
     let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
     let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
@@ -1193,7 +1193,7 @@ fn render_large_landscape_layout(
         &format!("{}", now.format("%H:%M")),
     )?;
 
-    render_large_graph(&context, &tiny_font, graph_h, inner_v, &weather.hourly)?;
+    render_large_graph(&context, &graph_font, graph_h, inner_v, &weather.hourly)?;
 
     // context.apply_face(&normal_font)?;
     // context.show_anchored_text(
