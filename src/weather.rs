@@ -1,4 +1,4 @@
-use std::{env, sync::Mutex};
+use std::{env, time::Duration};
 
 use crate::AHResult;
 
@@ -6,6 +6,7 @@ use http_cache_reqwest::{Cache, CacheMode, HttpCache, HttpCacheOptions, MokaCach
 use once_cell::sync::OnceCell;
 use reqwest_middleware::{reqwest::Client, ClientBuilder, ClientWithMiddleware};
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct OwmOneCallPrecip {
@@ -39,46 +40,59 @@ pub async fn fetch() -> AHResult<OwmOneCall> {
                 Mutex::new(
                     ClientBuilder::new(Client::new())
                         .with(Cache(HttpCache {
-                            mode: CacheMode::Default,
+                            mode: CacheMode::IgnoreRules,
                             manager: MokaManager::new(MokaCache::new(100)),
-                            options: HttpCacheOptions::default(),
+                            options: HttpCacheOptions {
+                                max_ttl: Some(Duration::from_mins(10)),
+                                ..HttpCacheOptions::default()
+                            },
                         }))
                         .build(),
                 )
             })
             .lock()
-            .unwrap();
+            .await;
 
-        let first_response = client.execute(
-            client.get(
-                format!("https://api.openweathermap.org/data/4.0/onecall/timeline/1h?lat={}&lon={}&appid={}&units=imperial",
+        let first_url = format!("https://api.openweathermap.org/data/4.0/onecall/timeline/1h?lat={}&lon={}&appid={}&units=imperial",
                     env!("WEATHER_LAT"),
                     env!("WEATHER_LON"),
-                    env!("WEATHER_API_KEY"))
-            ).build()?
-        ).await?;
-
-        dbg!(&first_response.headers());
-
-        let mut first_data: OwmOneCall = first_response
+                    env!("WEATHER_API_KEY"));
+        dbg!(&first_url);
+        let mut first_data: OwmOneCall = client
+            .execute(client.get(first_url).build()?)
+            .await?
             .json()
             .await
             .map_err(|e| anyhow::Error::from(e))?;
+        let expected_pages = 48u32.div_ceil(first_data.data.len() as u32);
+        let mut i = 1;
         let mut next_url = first_data.next.clone();
 
         while let Some(next) = next_url {
-            let next_response = client
+            dbg!(&next);
+            // This comparison is intentionally generous. e.g., for 3 expected pages, fires on the
+            // 5th request.
+            if i > expected_pages {
+                let error = anyhow::anyhow!(
+                    "expected {} requests, hit {}, next URL {}",
+                    expected_pages,
+                    i,
+                    next
+                );
+                dbg!(&error);
+                return Err(error);
+            }
+
+            let next_data: OwmOneCall = client
+                // Manually add the units to the next pointer URL until a bug is fixed
                 .execute(client.get(format!("{}&units=imperial", next)).build()?)
-                .await?;
-
-            dbg!(&next_response.headers());
-
-            let next_data: OwmOneCall = next_response
+                .await?
                 .json()
                 .await
                 .map_err(|e| anyhow::Error::from(e))?;
             first_data.data.extend(next_data.data.into_iter());
             next_url = next_data.next.clone();
+            i += 1;
         }
 
         Ok(first_data)

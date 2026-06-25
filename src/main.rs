@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use axum::{extract::Query, http::HeaderMap, routing::get, Router};
 
 use chart::Layout;
+use reqwest::StatusCode;
 use serde::Deserialize;
 
 pub type AHResult<T> = anyhow::Result<T>;
@@ -33,21 +34,26 @@ struct ChartOptions {
     extra: HashMap<String, String>,
 }
 
-async fn root(options: Query<ChartOptions>) -> (HeaderMap, Vec<u8>) {
+async fn root(options: Query<ChartOptions>) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut headers = HeaderMap::new();
     headers.append("content-type", "image/png".parse().unwrap());
 
-    (
-        headers,
-        chart::render_to_png(
-            options.layout.unwrap_or_default(),
-            options.width.unwrap_or(400),
-            options.height.unwrap_or(300),
-            options.num_colors.unwrap_or(4),
-            options.basic_png.unwrap_or(false),
-            &options.extra,
-        )
-        .await
-        .unwrap(),
+    let chart_result = chart::render_to_png(
+        options.layout.unwrap_or_default(),
+        options.width.unwrap_or(400),
+        options.height.unwrap_or(300),
+        options.num_colors.unwrap_or(4),
+        options.basic_png.unwrap_or(false),
+        &options.extra,
     )
+    .await;
+
+    match chart_result {
+        Ok(chart_png) => (StatusCode::OK, headers, chart_png),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            HeaderMap::new(),
+            format!("Something went wrong: {:?}", e).as_bytes().to_vec(),
+        ),
+    }
 }

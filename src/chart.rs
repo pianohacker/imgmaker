@@ -236,7 +236,7 @@ fn encode_indexed_png(
                 writer.byte_align()?;
             }
 
-            writer.write(bpp, *level)?;
+            writer.write_unsigned_var(bpp, *level)?;
         }
         writer.byte_align()?;
 
@@ -257,7 +257,7 @@ fn encode_indexed_png(
 
         encoder.set_depth(bit_depth);
         if basic_png {
-            encoder.set_filter(png::FilterType::NoFilter);
+            encoder.set_filter(png::Filter::NoFilter);
         }
 
         let mut header = encoder.write_header()?;

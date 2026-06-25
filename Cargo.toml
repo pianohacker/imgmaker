@@ -7,7 +7,7 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1.0.102"
-axum = "0.8.9"
+axum = {version="0.8.9", features=["macros"]}
 freetype-rs = "0.38.0"
 freetype-sys = "0.23.0"
 cairo-rs = { version = "0.22.0", features = ["freetype"] }
