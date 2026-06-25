@@ -5,20 +5,13 @@ use crate::AHResult;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct OwmOneCallCurrent {
-    pub dt: f64,
-    pub temp: f64,
-    pub feels_like: f64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 pub struct OwmOneCallPrecip {
     #[serde(rename = "1h")]
     pub one_hour: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct OwmOneCallHour {
+pub struct OwmOneCallEntry {
     pub dt: f64,
     pub snow: Option<OwmOneCallPrecip>,
     pub rain: Option<OwmOneCallPrecip>,
@@ -28,8 +21,7 @@ pub struct OwmOneCallHour {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct OwmOneCall {
-    pub current: OwmOneCallCurrent,
-    pub hourly: Vec<OwmOneCallHour>,
+    pub data: Vec<OwmOneCallEntry>,
 }
 
 pub async fn fetch() -> AHResult<OwmOneCall> {

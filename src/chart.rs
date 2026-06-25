@@ -9,7 +9,7 @@ use std::{borrow::Borrow, collections::HashMap, f64::consts::PI, iter, ops::Dere
 
 use crate::ft_var::ft_set_named_instance;
 use crate::{
-    weather::{OwmOneCall, OwmOneCallHour, OwmOneCallPrecip},
+    weather::{OwmOneCall, OwmOneCallEntry, OwmOneCallPrecip},
     AHResult,
 };
 
@@ -418,7 +418,7 @@ fn render_graph(
     font: &CairoFace,
     h: Region,
     v: Region,
-    hourly: &Vec<OwmOneCallHour>,
+    data: &Vec<OwmOneCallEntry>,
 ) -> AHResult<()> {
     let [_, graph_h, _] = resolve_in(
         h,
@@ -438,21 +438,21 @@ fn render_graph(
         ],
     )?;
 
-    let mut hourly = hourly.clone();
-    hourly.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
+    let mut data = data.clone();
+    data.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
 
-    let min_dt = hourly[0].dt;
-    let max_dt = hourly[hourly.len() - 1].dt;
+    let min_dt = data[0].dt;
+    let max_dt = data[data.len() - 1].dt;
     let dt_span = max_dt - min_dt;
     let dt_to_x = |dt: f64| -> f64 { graph_h.start() + (dt - min_dt) / dt_span * graph_h.size };
 
-    let min_temp = hourly
+    let min_temp = data
         .iter()
         .map(|h| h.temp.min(h.feels_like))
         .min_by(|a, b| a.partial_cmp(b).unwrap())
         .unwrap();
 
-    let max_temp = hourly
+    let max_temp = data
         .iter()
         .map(|h| h.temp.max(h.feels_like))
         .max_by(|a, b| a.partial_cmp(b).unwrap())
@@ -462,11 +462,11 @@ fn render_graph(
         graph_v.start() + (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp))
     };
 
-    let boundaries: Vec<_> = hourly
+    let boundaries: Vec<_> = data
         .iter()
         .enumerate()
         .map(|(i, hour)| (i, Local.timestamp_opt(hour.dt as i64, 0).unwrap(), hour))
-        .filter(|(_, dt, _)| dt.hour() % 12 == 0)
+        .filter(|(_, dt, _)| dt.hour() % 12 == 0 && dt.minute() <= 15)
         .collect();
 
     for (_, _, hour) in &boundaries {
@@ -491,14 +491,14 @@ fn render_graph(
 
     context.new_path();
     context.set_line_width(1.5);
-    for hour in &hourly {
+    for hour in &data {
         context.line_to(dt_to_x(hour.dt), temp_to_y(hour.temp));
     }
     context.stroke()?;
 
     context.new_path();
     context.set_line_width(1.0);
-    for hour in &hourly {
+    for hour in &data {
         context.line_to(dt_to_x(hour.dt), temp_to_y(hour.feels_like));
     }
     context.stroke()?;
@@ -518,15 +518,17 @@ fn render_graph(
     }
 
     let day_boundaries: Vec<_> = iter::once(0)
-        .chain(
-            boundaries
-                .into_iter()
-                .filter_map(|(i, dt, _)| if dt.hour() == 0 { Some(i) } else { None }),
-        )
-        .chain(iter::once(hourly.len()))
+        .chain(boundaries.into_iter().filter_map(|(i, dt, _)| {
+            if dt.hour() == 0 && dt.minute() <= 15 {
+                Some(i)
+            } else {
+                None
+            }
+        }))
+        .chain(iter::once(data.len()))
         .collect();
 
-    let draw_minmax_label = |hour: &OwmOneCallHour, y_offset| -> AHResult<()> {
+    let draw_minmax_label = |hour: &OwmOneCallEntry, y_offset| -> AHResult<()> {
         let x = dt_to_x(hour.dt);
         let y = temp_to_y(hour.feels_like) + y_offset;
 
@@ -549,12 +551,12 @@ fn render_graph(
             continue;
         }
 
-        let has_min_feels_like = hourly[start..end]
+        let has_min_feels_like = data[start..end]
             .iter()
             .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
             .unwrap();
 
-        let has_max_feels_like = hourly[start..end]
+        let has_max_feels_like = data[start..end]
             .iter()
             .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
             .unwrap();
@@ -571,7 +573,7 @@ fn render_large_graph(
     font: &CairoFace,
     h: Region,
     v: Region,
-    hourly: &Vec<OwmOneCallHour>,
+    data: &Vec<OwmOneCallEntry>,
 ) -> AHResult<()> {
     #[allow(unused_variables)]
     let dbgdot = |x: f64, y: f64, (r, g, b): (f64, f64, f64)| {
@@ -602,22 +604,22 @@ fn render_large_graph(
         ],
     )?;
 
-    let mut hourly = hourly.clone();
-    hourly.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
+    let mut data = data.clone();
+    data.sort_by(|a, b| a.dt.partial_cmp(&b.dt).unwrap());
 
-    let min_dt = hourly[0].dt;
-    let max_dt = hourly[hourly.len() - 1].dt;
+    let min_dt = data[0].dt;
+    let max_dt = data[data.len() - 1].dt;
     let dt_span = max_dt - min_dt;
     let dt_to_x = |dt: f64| -> f64 { graph_h.start() + (dt - min_dt) / dt_span * graph_h.size };
-    let hour_x_ratio = dt_to_x(hourly[1].dt) - dt_to_x(hourly[0].dt);
+    let hour_x_ratio = dt_to_x(data[1].dt) - dt_to_x(data[0].dt);
 
-    let min_temp = hourly
+    let min_temp = data
         .iter()
         .map(|h| h.temp.min(h.feels_like))
         .min_by(|a, b| a.partial_cmp(b).unwrap())
         .unwrap();
 
-    let max_temp = hourly
+    let max_temp = data
         .iter()
         .map(|h| h.temp.max(h.feels_like))
         .max_by(|a, b| a.partial_cmp(b).unwrap())
@@ -628,11 +630,11 @@ fn render_large_graph(
         graph_v.start() + (graph_v.size) * (1. - (temp - min_temp) / (max_temp - min_temp))
     };
 
-    let boundaries: Vec<_> = hourly
+    let boundaries: Vec<_> = data
         .iter()
         .enumerate()
         .map(|(i, hour)| (i, Local.timestamp_opt(hour.dt as i64, 0).unwrap(), hour))
-        .filter(|(_, dt, _)| dt.hour() % 12 == 0)
+        .filter(|(_, dt, _)| dt.hour() % 12 == 0 && dt.minute() < 15)
         .collect();
 
     context.save()?;
@@ -648,7 +650,7 @@ fn render_large_graph(
     }
     context.restore()?;
 
-    let slopes: Vec<_> = hourly
+    let slopes: Vec<_> = data
         .windows(2)
         .map(|w| (w[1].feels_like - w[0].feels_like) * temp_y_ratio / hour_x_ratio)
         .collect();
@@ -673,12 +675,12 @@ fn render_large_graph(
     context.push_group();
     context.set_source_rgb(0. / 15., 0. / 15., 0. / 15.);
     context.new_path();
-    context.move_to(dt_to_x(hourly[0].dt), temp_to_y(hourly[0].feels_like));
+    context.move_to(dt_to_x(data[0].dt), temp_to_y(data[0].feels_like));
     context.set_line_width(4.0);
     let mut x = graph_h.start();
-    for (i, hour) in hourly[..hourly.len() - 1].iter().enumerate() {
+    for (i, hour) in data[..data.len() - 1].iter().enumerate() {
         let x_0 = dt_to_x(hour.dt);
-        let x_1 = dt_to_x(hourly[i + 1].dt);
+        let x_1 = dt_to_x(data[i + 1].dt);
 
         let a = temp_to_y(hour.feels_like);
         let b = akima_slopes[i];
@@ -741,10 +743,10 @@ fn render_large_graph(
                 .into_iter()
                 .filter_map(|(i, dt, _)| if dt.hour() == 0 { Some(i) } else { None }),
         )
-        .chain(iter::once(hourly.len()))
+        .chain(iter::once(data.len()))
         .collect();
 
-    let draw_minmax_label = |hour: &OwmOneCallHour, y_offset| -> AHResult<()> {
+    let draw_minmax_label = |hour: &OwmOneCallEntry, y_offset| -> AHResult<()> {
         let x = dt_to_x(hour.dt);
         let y = temp_to_y(hour.feels_like) + y_offset;
 
@@ -774,12 +776,12 @@ fn render_large_graph(
             continue;
         }
 
-        let has_min_feels_like = hourly[start..end]
+        let has_min_feels_like = data[start..end]
             .iter()
             .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
             .unwrap();
 
-        let has_max_feels_like = hourly[start..end]
+        let has_max_feels_like = data[start..end]
             .iter()
             .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
             .unwrap();
@@ -846,7 +848,7 @@ fn render_small_layout(
 
         context.set_source_rgb(0., 0., 0.);
 
-        let now = Local.timestamp_opt(weather.current.dt as i64, 0).unwrap();
+        let now = Local.timestamp_opt(weather.data[0].dt as i64, 0).unwrap();
 
         context.apply_face(&large_font)?;
         context.show_anchored_text(
@@ -855,7 +857,7 @@ fn render_small_layout(
             (0., 0.5),
             &format!(
                 "{:.0}°, ~{:.0}°",
-                weather.current.temp, weather.current.feels_like
+                weather.data[0].temp, weather.data[0].feels_like
             ),
         )?;
 
@@ -871,12 +873,12 @@ fn render_small_layout(
             ),
         )?;
 
-        let precip_label = match weather.hourly[0] {
-            OwmOneCallHour {
+        let precip_label = match weather.data[0] {
+            OwmOneCallEntry {
                 snow: Some(OwmOneCallPrecip { one_hour: snow_mm }),
                 ..
             } if snow_mm > 0.5 => format!("Snow: {:.1} cm", snow_mm / 10.),
-            OwmOneCallHour {
+            OwmOneCallEntry {
                 rain: Some(OwmOneCallPrecip { one_hour: rain_mm }),
                 ..
             } if rain_mm > 0.5 => format!("Rain: {:.1} cm", rain_mm / 10.),
@@ -885,7 +887,7 @@ fn render_small_layout(
 
         context.show_anchored_text(inner_h.end(), precip_v.end(), (1.0, 1.0), &precip_label)?;
 
-        render_graph(&context, &tiny_font, inner_h, graph_v, &weather.hourly)?;
+        render_graph(&context, &tiny_font, inner_h, graph_v, &weather.data)?;
     }
 
     Ok(())
@@ -1002,18 +1004,18 @@ fn render_large_glance_layout(
         now_temp_h.start(),
         title_v.middle(),
         (0., 0.5),
-        &format!("{:.0}°", weather.current.feels_like),
+        &format!("{:.0}°", weather.data[0].feels_like),
     )?;
 
     let high_24h = weather
-        .hourly
+        .data
         .iter()
         .take(24)
         .max_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
         .unwrap();
 
     let low_24h = weather
-        .hourly
+        .data
         .iter()
         .take(24)
         .min_by(|a, b| a.feels_like.partial_cmp(&b.feels_like).unwrap())
@@ -1179,7 +1181,7 @@ fn render_large_landscape_layout(
         sidebar_h.middle(),
         now_temp_v.start(),
         (0.5, 0.),
-        &format!("{:.0}°", weather.current.feels_like),
+        &format!("{:.0}°", weather.data[0].feels_like),
     )?;
 
     context.apply_face(&wd_font)?;
@@ -1193,7 +1195,7 @@ fn render_large_landscape_layout(
         &format!("{}", now.format("%H:%M")),
     )?;
 
-    render_large_graph(&context, &graph_font, graph_h, inner_v, &weather.hourly)?;
+    render_large_graph(&context, &graph_font, graph_h, inner_v, &weather.data)?;
 
     // context.apply_face(&normal_font)?;
     // context.show_anchored_text(
