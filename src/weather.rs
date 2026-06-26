@@ -40,7 +40,7 @@ pub async fn fetch() -> AHResult<OwmOneCall> {
                 Mutex::new(
                     ClientBuilder::new(Client::new())
                         .with(Cache(HttpCache {
-                            mode: CacheMode::IgnoreRules,
+                            mode: CacheMode::ForceCache,
                             manager: MokaManager::new(MokaCache::new(100)),
                             options: HttpCacheOptions {
                                 max_ttl: Some(Duration::from_mins(10)),
