@@ -1,12 +1,10 @@
-use std::{env, time::Duration};
+use std::{cell::RefCell, env, time::Duration};
 
 use crate::AHResult;
 
-use http_cache_reqwest::{Cache, CacheMode, HttpCache, HttpCacheOptions, MokaCache, MokaManager};
 use once_cell::sync::OnceCell;
-use reqwest_middleware::{reqwest::Client, ClientBuilder, ClientWithMiddleware};
 use serde::Deserialize;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct OwmOneCallPrecip {
@@ -33,33 +31,31 @@ pub async fn fetch() -> AHResult<OwmOneCall> {
     if env::var("WEATHER_USE_MOCK").map_or(false, |s| s == "1") {
         Ok(mock_data())
     } else {
-        static CLIENT_INSTANCE: OnceCell<Mutex<ClientWithMiddleware>> = OnceCell::new();
+        static SAVED_DATA: OnceCell<Mutex<RefCell<Option<(Instant, OwmOneCall)>>>> =
+            OnceCell::new();
 
-        let client = CLIENT_INSTANCE
-            .get_or_init(|| {
-                Mutex::new(
-                    ClientBuilder::new(Client::new())
-                        .with(Cache(HttpCache {
-                            mode: CacheMode::ForceCache,
-                            manager: MokaManager::new(MokaCache::new(100)),
-                            options: HttpCacheOptions {
-                                max_ttl: Some(Duration::from_mins(10)),
-                                ..HttpCacheOptions::default()
-                            },
-                        }))
-                        .build(),
-                )
-            })
+        let saved_data_cell = SAVED_DATA
+            .get_or_init(|| Mutex::new(RefCell::new(None)))
             .lock()
             .await;
+
+        if let ref saved_data_ref  = saved_data_cell
+            .borrow()
+            .as_ref()
+            && let Some((timestamp, data)) = saved_data_ref
+            && 
+                Instant::now().duration_since(*timestamp) < Duration::from_mins(10)
+        {
+            eprintln!("Returning cached response from {:?}", timestamp);
+            return Ok(data.clone());
+        }
 
         let first_url = format!("https://api.openweathermap.org/data/4.0/onecall/timeline/1h?lat={}&lon={}&appid={}&units=imperial",
                     env!("WEATHER_LAT"),
                     env!("WEATHER_LON"),
                     env!("WEATHER_API_KEY"));
         dbg!(&first_url);
-        let mut first_data: OwmOneCall = client
-            .execute(client.get(first_url).build()?)
+        let mut first_data: OwmOneCall = reqwest::get(first_url)
             .await?
             .json()
             .await
@@ -83,9 +79,9 @@ pub async fn fetch() -> AHResult<OwmOneCall> {
                 return Err(error);
             }
 
-            let next_data: OwmOneCall = client
+            let next_data: OwmOneCall = reqwest
                 // Manually add the units to the next pointer URL until a bug is fixed
-                .execute(client.get(format!("{}&units=imperial", next)).build()?)
+                ::get(format!("{}&units=imperial", next))
                 .await?
                 .json()
                 .await
@@ -94,6 +90,8 @@ pub async fn fetch() -> AHResult<OwmOneCall> {
             next_url = next_data.next.clone();
             i += 1;
         }
+
+        *saved_data_cell.borrow_mut() = Some((Instant::now(), first_data.clone()));
 
         Ok(first_data)
     }
