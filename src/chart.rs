@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::{borrow::Borrow, collections::HashMap, f64::consts::PI, iter, ops::Deref, rc::Rc};
 
 use crate::ft_var::ft_set_named_instance;
+use crate::weather::{weather_description, weather_nf_icon};
 use crate::{
     weather::{OwmOneCall, OwmOneCallEntry, OwmOneCallPrecip},
     AHResult,
@@ -280,7 +281,7 @@ struct CairoFace {
 }
 
 impl CairoFace {
-    fn from_bytes(bytes: impl Borrow<[u8]>, size: f64, named_style: String) -> AHResult<Self> {
+    fn from_bytes_with_style(bytes: impl Borrow<[u8]>, size: f64, named_style: String) -> AHResult<Self> {
         FT_LIB.with_borrow(|ft_lib| {
             let bytes = Rc::new(bytes.borrow().into());
             let mut face = ft_lib.new_memory_face(bytes, 0)?;
@@ -289,7 +290,21 @@ impl CairoFace {
 
             let metrics = face.size_metrics().unwrap();
 
-            // dbg!(size, metrics);
+            Ok(Self {
+                face,
+                size,
+                height: (metrics.height as f64) / 64.,
+                em_width: metrics.x_ppem as f64,
+            })
+        })
+    }
+
+    fn from_bytes(bytes: impl Borrow<[u8]>, size: f64) -> AHResult<Self> {
+        FT_LIB.with_borrow(|ft_lib| {
+            let bytes = Rc::new(bytes.borrow().into());
+            let mut face = ft_lib.new_memory_face(bytes, 0)?;
+            face.set_char_size((size as isize) * 64, 0, 72, 0)?;
+            let metrics = face.size_metrics().unwrap();
 
             Ok(Self {
                 face,
@@ -585,6 +600,23 @@ fn render_large_graph(
         context.restore().unwrap();
     };
 
+    let weather_pattern_surface = context.target().create_similar(cairo::Content::ColorAlpha, h.size as i32, v.size as i32)?;
+
+    {
+        let context = Context::new(&weather_pattern_surface)?;
+
+        context.set_source_rgb(13./15., 13./15., 13./15.);
+        context.set_line_width(1.);
+
+        for x in (0..((h.size + v.size) as usize)).step_by(5) {
+            context.move_to(x as f64, 0.);
+            context.rel_line_to(-v.size, v.size);
+            context.stroke()?;
+        }
+    }
+
+    let symbols_font = CairoFace::from_bytes(SYMBOLS_NERD_FONT, 24.)?;
+
     let [_, graph_h, _] = resolve_in(
         h,
         [
@@ -594,11 +626,14 @@ fn render_large_graph(
         ],
     )?;
 
-    let [graph_v, _, ticks_v, labels_v] = resolve_in(
+    let [desc_0_v, _, desc_1_v, _, graph_v, _, labels_v] = resolve_in(
         v,
         [
-            Constraint::Grow(1.),
+            Constraint::Fixed(symbols_font.height),
             Constraint::Fixed(5.),
+            Constraint::Fixed(symbols_font.height),
+            Constraint::Fixed(5.),
+            Constraint::Grow(1.),
             Constraint::Fixed(5.),
             Constraint::Fixed(font.height),
         ],
@@ -637,8 +672,36 @@ fn render_large_graph(
         .filter(|(_, dt, _)| dt.hour() % 12 == 0 && dt.minute() < 15)
         .collect();
 
+    #[derive(Debug)]
+    struct WeatherSpan {
+        x: f64,
+        width: f64,
+        id: usize,
+        nf_icon: Option<char>,
+    }
+    let mut spans: Vec<WeatherSpan> = Vec::new();
+
+    for hour in &data {
+        let weather = match hour.weather.get(0) {
+            None => continue,
+            Some(w) => w,
+        };
+
+        let nf_icon = weather_nf_icon(weather.id);
+
+        if let Some(last_span) = spans.last_mut() && last_span.id == weather.id {
+            last_span.width += hour_x_ratio;
+        } else {
+            spans.push(WeatherSpan{
+                x: dt_to_x(hour.dt),
+                width: hour_x_ratio,
+                id: weather.id,
+                nf_icon,
+            })
+        }
+    }
+
     context.save()?;
-    context.set_source_rgb(12. / 15., 12. / 15., 12. / 15.);
     context.set_line_width(2.);
     for (_, _, hour) in &boundaries {
         let x = dt_to_x(hour.dt);
@@ -646,7 +709,63 @@ fn render_large_graph(
         context.new_path();
         context.move_to(px_center(x), graph_v.start());
         context.line_to(px_center(x), graph_v.end());
+        context.set_source_rgb(10. / 15., 10. / 15., 10. / 15.);
         context.stroke()?;
+    }
+    context.restore()?;
+
+    context.save()?;
+
+    let mut i = 0;
+    for span in &spans {
+        let nf_icon = match &span.nf_icon {
+            None => continue,
+            Some(i) => i,
+        };
+
+        let desc_v = if i % 2 == 0 { &desc_0_v } else { &desc_1_v };
+
+        context.rectangle(
+            span.x,
+            desc_v.end() + 5.,
+            span.width,
+            graph_v.end() - desc_v.end() - 10.,
+        );
+        context.set_source_surface(&weather_pattern_surface, h.start(), v.start())?;
+        context.fill_preserve()?;
+        context.set_source_rgb(13./15., 13./15., 13./15.);
+        context.stroke()?;
+
+        // We have to manage this manually as many items in `spans` are skipped.
+        i += 1;
+    }
+    context.restore()?;
+
+    context.save()?;
+    context.apply_face(&symbols_font)?;
+    context.set_line_width(1.);
+
+    let mut i = 0;
+    for span in &spans {
+        let nf_icon = match &span.nf_icon {
+            None => continue,
+            Some(i) => i,
+        };
+
+        let desc_v = if i % 2 == 0 { &desc_0_v } else { &desc_1_v };
+
+        context.set_source_rgb(0., 0., 0.);
+        context.save()?;
+        context.show_anchored_text(
+            span.x + span.width / 2.,
+            desc_v.end(),
+            (0.5, 1.),
+           nf_icon.to_string()
+        )?;
+        context.restore()?;
+
+        // We have to manage this manually as many items in `spans` are skipped.
+        i += 1;
     }
     context.restore()?;
 
@@ -793,6 +912,7 @@ fn render_large_graph(
     Ok(())
 }
 
+static SYMBOLS_NERD_FONT: &[u8] = include_bytes!("fonts/SymbolsNerdFont-Regular.ttf");
 static COMFORTAA_VARIABLE: &[u8] = include_bytes!("fonts/Comfortaa-VariableFont_wght.ttf");
 static INTER: &[u8] = include_bytes!("fonts/Inter-VariableFont_slnt,wght.ttf");
 
@@ -805,11 +925,11 @@ fn render_small_layout(
 ) -> AHResult<()> {
     use Constraint::*;
 
-    let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
+    let tiny_font = CairoFace::from_bytes_with_style(INTER, 10., "Bold".to_string())?;
 
-    let normal_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 16., "SemiBold".to_string())?;
+    let normal_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 16., "SemiBold".to_string())?;
 
-    let large_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 36., "Regular".to_string())?;
+    let large_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 36., "Regular".to_string())?;
 
     let device_name = extra.get("device_name");
     let wifi_dbm: Option<isize> = extra.get("wifi_dbm").and_then(|x| x.parse().ok());
@@ -905,12 +1025,12 @@ fn render_large_glance_layout(
     const MARGIN: f64 = 36.;
     const PADDING: f64 = 18.;
 
-    let tiny_font = CairoFace::from_bytes(INTER, 10., "Bold".to_string())?;
-    let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
-    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 180., "Bold".to_string())?;
-    let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
-    let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
-    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
+    let tiny_font = CairoFace::from_bytes_with_style(INTER, 10., "Bold".to_string())?;
+    let wd_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let headline_temp_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 180., "Bold".to_string())?;
+    let temp_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
+    let info_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
+    let time_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
 
     let context = cairo::Context::new(&surface).unwrap();
 
@@ -1106,12 +1226,12 @@ fn render_large_landscape_layout(
     const MARGIN: f64 = 36.;
     const PADDING: f64 = 18.;
 
-    let graph_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Bold".to_string())?;
-    let wd_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
-    let headline_temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
-    let temp_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
-    let info_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
-    let time_font = CairoFace::from_bytes(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
+    let graph_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 30., "Bold".to_string())?;
+    let wd_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let headline_temp_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 144., "Bold".to_string())?;
+    let temp_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 120., "Medium".to_string())?;
+    let info_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 48., "Regular".to_string())?;
+    let time_font = CairoFace::from_bytes_with_style(COMFORTAA_VARIABLE, 30., "Regular".to_string())?;
 
     let context = cairo::Context::new(&surface).unwrap();
 

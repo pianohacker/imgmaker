@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{backtrace::BacktraceStatus, collections::HashMap};
 
 use axum::{extract::Query, http::HeaderMap, routing::get, Router};
 
@@ -50,10 +50,18 @@ async fn root(options: Query<ChartOptions>) -> (StatusCode, HeaderMap, Vec<u8>) 
 
     match chart_result {
         Ok(chart_png) => (StatusCode::OK, headers, chart_png),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            HeaderMap::new(),
-            format!("Something went wrong: {:?}", e).as_bytes().to_vec(),
-        ),
+        Err(e) => {
+            let backtrace = e.backtrace();
+            eprintln!("Something went wrong: {:#}", e);
+            if backtrace.status() == BacktraceStatus::Captured {
+                eprintln!("{}", backtrace);
+            }
+
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                HeaderMap::new(),
+                format!("Something went wrong: {:?}", e).as_bytes().to_vec(),
+            )
+        }
     }
 }
