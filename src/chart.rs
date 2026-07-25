@@ -605,7 +605,7 @@ fn render_large_graph(
     {
         let context = Context::new(&weather_pattern_surface)?;
 
-        context.set_source_rgb(13./15., 13./15., 13./15.);
+        context.set_source_rgb(11./15., 11./15., 11./15.);
         context.set_line_width(1.);
 
         for x in (0..((h.size + v.size) as usize)).step_by(5) {
@@ -733,7 +733,7 @@ fn render_large_graph(
         );
         context.set_source_surface(&weather_pattern_surface, h.start(), v.start())?;
         context.fill_preserve()?;
-        context.set_source_rgb(13./15., 13./15., 13./15.);
+        context.set_source_rgb(11./15., 11./15., 11./15.);
         context.stroke()?;
 
         // We have to manage this manually as many items in `spans` are skipped.

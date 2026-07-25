@@ -31,57 +31,66 @@ f0e6e #  - nf-md-weather_cloudy_arrow_right
 f0f31 #  - nf-md-weather_night_partly_cloudy
 f0f35 #  - nf-md-weather_partly_snowy_rainy
 
+e315 nf-md-lightning_bolt
+e34a nf-weather-raindrops
+e371 nf-weather-raindrop
+f0205 nf-md-exclamation
+f059d nf-md-weather_windy
+f0717 nf-md-snowflake
+f12cb nf-md-snowflake_melt
+f1503 nf-md-water_alert_outline
+
 # Icon assignments
-200 f067e # thunderstorm with light rain - nf-md-weather_lightning_rainy
-201 f067e # thunderstorm with rain - nf-md-weather_lightning_rainy
-202 f067e # thunderstorm with heavy rain - nf-md-weather_lightning_rainy
-210 f0593 # light thunderstorm - nf-md-weather_lightning
-211 f0593 # thunderstorm - nf-md-weather_lightning
-212 f0593 # heavy thunderstorm - nf-md-weather_lightning
-221 f0593 # ragged thunderstorm - nf-md-weather_lightning
-230 f067e # thunderstorm with light drizzle - nf-md-weather_lightning_rainy
-231 f067e # thunderstorm with drizzle - nf-md-weather_lightning_rainy
-232 f067e # thunderstorm with heavy drizzle - nf-md-weather_lightning_rainy
-300 f0f33 # light intensity drizzle - nf-md-weather_partly_rainy
-301 f0f33 # drizzle - nf-md-weather_partly_rainy
-302 f0596 # heavy intensity drizzle - nf-md-weather_pouring
-310 f0f33 # light intensity drizzle rain - nf-md-weather_partly_rainy
-311 f0f33 # drizzle rain - nf-md-weather_partly_rainy
-312 f0596 # heavy intensity drizzle rain - nf-md-weather_pouring
-313 f0596 # shower rain and drizzle - nf-md-weather_pouring
-314 f0596 # heavy shower rain and drizzle - nf-md-weather_pouring
-321 f0f33 # shower drizzle - nf-md-weather_partly_rainy
-500 f0f33 # light rain - nf-md-weather_partly_rainy
-501 f0597 # moderate rain - nf-md-weather_rainy
-502 f0596 # heavy intensity rain - nf-md-weather_pouring
-503 f0596 # very heavy rain - nf-md-weather_pouring
-504 f0596 # extreme rain - nf-md-weather_pouring
-511 f067f # freezing rain - nf-md-weather_snowy_rainy
-520 f0f33 # light intensity shower rain - nf-md-weather_partly_rainy
-521 f0597 # shower rain - nf-md-weather_rainy
-522 f0596 # heavy intensity shower rain - nf-md-weather_pouring
-531 f0596 # ragged shower rain - nf-md-weather_pouring
-600 f0f34 # light snow - nf-md-weather_partly_snowy
-601 f0598 # snow - nf-md-weather_snowy
-602 f0f36 # heavy snow - nf-md-weather_snowy_heavy
-611 f0f34 # sleet - nf-md-weather_partly_snowy
-612 f067f # light shower sleet - nf-md-weather_partly_snowy
-613 f067f # shower sleet - nf-md-weather_snowy_rainy
-615 f0f35 # light rain and snow - nf-md-weather_partly_snowy_rainy
-616 f067f # rain and snow - nf-md-weather_snowy_rainy
-620 f0f34 # light shower snow - nf-md-weather_partly_snowy
-621 f067f # shower snow - nf-md-weather_snowy_rainy
-622 f067f # heavy shower snow - nf-md-weather_snowy_rainy
-701 f0f2f # mist - nf-md-weather_cloudy_alert
-711 f0f2f # smoke - nf-md-weather_cloudy_alert
-721 f0f2f # haze - nf-md-weather_cloudy_alert
-731 f0f2f # sand/dust whirls - nf-md-weather_cloudy_alert
-741 f0f2f # fog - nf-md-weather_cloudy_alert
-751 f0f2f # sand - nf-md-weather_cloudy_alert
-761 f0f2f # dust - nf-md-weather_cloudy_alert
-762 f0f2f # volcanic ash - nf-md-weather_cloudy_alert
-771 f0f2f # squalls - nf-md-weather_cloudy_alert
-781 f0f2f # tornado - nf-md-weather_cloudy_alert
+200 e371 # thunderstorm with light rain - nf-weather-raindrop
+201 e371 # thunderstorm with rain - nf-weather-raindrop
+202 e371 # thunderstorm with heavy rain - nf-weather-raindrop
+210 e315 # light thunderstorm - nf-md-lightning_bolt
+211 e315 # thunderstorm - nf-md-lightning_bolt
+212 e315 # heavy thunderstorm - nf-md-lightning_bolt
+221 e315 # ragged thunderstorm - nf-md-lightning_bolt
+230 e371 # thunderstorm with light drizzle - nf-weather-raindrop
+231 e371 # thunderstorm with drizzle - nf-weather-raindrop
+232 e371 # thunderstorm with heavy drizzle - nf-weather-raindrop
+300 e371 # light intensity drizzle - nf-weather-raindrop
+301 e371 # drizzle - nf-weather-raindrop
+302 e34a # heavy intensity drizzle - nf-md-water_alert_outline
+310 e371 # light intensity drizzle rain - nf-weather-raindrop
+311 e371 # drizzle rain - nf-weather-raindrop
+312 e34a # heavy intensity drizzle rain - nf-md-water_alert_outline
+313 e34a # shower rain and drizzle - nf-md-water_alert_outline
+314 e34a # heavy shower rain and drizzle - nf-md-water_alert_outline
+321 e371 # shower drizzle - nf-weather-raindrop
+500 e371 # light rain - nf-weather-raindrop
+501 e34a # moderate rain - nf-md-water_alert_outline
+502 e34a # heavy intensity rain - nf-md-water_alert_outline
+503 e34a # very heavy rain - nf-md-water_alert_outline
+504 e34a # extreme rain - nf-md-water_alert_outline
+511 f12cb # freezing rain - nf-md-snowflake_melt
+520 e371 # light intensity shower rain - nf-weather-raindrop
+521 e371 # shower rain - nf-weather-raindrop
+522 e34a # heavy intensity shower rain - nf-md-water_alert_outline
+531 e34a # ragged shower rain - nf-md-water_alert_outline
+600 f0717 # light snow - nf-md-snowflake
+601 f0717 # snow - nf-md-snowflake
+602 f0717 # heavy snow - nf-md-snowflake
+611 f0717 # sleet - nf-md-snowflake
+612 f0717 # light shower sleet - nf-md-snowflake
+613 f0717 # shower sleet - nf-md-weather_snowy_rainy
+615 f12cb # light rain and snow - nf-md-snowflake_melt
+616 f12cb # rain and snow - nf-md-snowflake_melt
+620 f12cb # light shower snow - nf-md-snowflake_melt
+621 f12cb # shower snow - nf-md-snowflake_melt
+622 f12cb # heavy shower snow - nf-md-snowflake_melt
+701 f0205 # mist - nf-md-exclamation
+711 f0205 # smoke - nf-md-exclamation
+721 f0205 # haze - nf-md-exclamation
+731 f0205 # sand/dust whirls - nf-md-exclamation
+741 f0205 # fog - nf-md-exclamation
+751 f0205 # sand - nf-md-exclamation
+761 f0205 # dust - nf-md-exclamation
+762 f0205 # volcanic ash - nf-md-exclamation
+771 f0205 # squalls - nf-md-exclamation
+781 f0205 # tornado - nf-md-exclamation
 
 # Codes
 200 thunderstorm with light rain
