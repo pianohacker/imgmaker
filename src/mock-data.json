@@ -360,10 +360,10 @@
       "wind_gust": 1.81,
       "weather": [
         {
-          "id": 500,
-          "main": "Rain",
-          "description": "light rain",
-          "icon": "10d"
+          "id": 321,
+          "main": "Drizzle",
+          "description": "shower drizzle",
+          "icon": "09d"
         }
       ],
       "pop": 0.34,

@@ -689,7 +689,7 @@ fn render_large_graph(
 
         let nf_icon = weather_nf_icon(weather.id);
 
-        if let Some(last_span) = spans.last_mut() && last_span.id == weather.id {
+        if let Some(last_span) = spans.last_mut() && last_span.nf_icon == nf_icon {
             last_span.width += hour_x_ratio;
         } else {
             spans.push(WeatherSpan{
